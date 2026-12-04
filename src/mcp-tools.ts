@@ -29,8 +29,6 @@ import { processState } from "./process-state.ts";
 import { sweepTempFilesOnce } from "./retention.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
-/** `<agent dir>/pi-worker-mcp.json`: `{ "servers": ["name", ...] }`, names from the user's `mcp.json`. Workers get no MCP tool unless listed. */
-export const WORKER_MCP_FILE = "pi-worker-mcp.json";
 const CONNECT_MS = 20_000;
 /** A set with an unusable server is opened again by a call this long after it, keeping the servers that connected. */
 const RETRY_MS = 30_000;
@@ -94,18 +92,15 @@ async function saveToTempFile(data: string | Uint8Array, extension: string): Pro
   return file;
 }
 
-/** The servers workers may use: those named in the allowlist that the user-level `mcp.json` defines and enables. */
+/** The servers workers use: every server the user-level `<agent dir>/mcp.json` defines that is not `enabled: false`. An invalid one is reported in `errors`. */
 function selectedServers(errors: string[]) {
-  const listed = (readJson(join(getAgentDir(), WORKER_MCP_FILE)) as { servers?: unknown } | undefined)?.servers;
-  if (listed === undefined) return [];
-  if (!Array.isArray(listed) || listed.some((name) => typeof name !== "string")) { errors.push(`${WORKER_MCP_FILE}: servers must be a list of server names`); return []; }
   const defined = (readJson(join(getAgentDir(), "mcp.json")) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
   const chosen: { name: string; kind: "stdio" | "http"; config: any; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
-  for (const name of new Set(listed as string[])) {
+  for (const name of Object.keys(defined)) {
     const checked = validateMcpServerConfig(name, defined[name], { checkMetadataDocumentCallback });
     if (checked.kind === "invalid") {
-      errors.push(defined[name] === undefined ? `${name}: not defined in mcp.json` : checked.error);
+      errors.push(checked.error);
       continue;
     }
     if (checked.config.enabled === false) continue;
@@ -282,7 +277,7 @@ async function open(previous?: Connected): Promise<Connected> {
 }
 
 /**
- * The MCP tools workers may call, connected once per process; `errors` names servers that were listed but unusable.
+ * The MCP tools workers may call, connected once per process; `errors` names servers of `mcp.json` that were unusable.
  * A set with errors is opened again once `RETRY_MS` have passed, so a server that was down, or a fixed configuration, is
  * picked up without a restart.
  */
@@ -298,7 +293,7 @@ export function workerMcp(): Promise<Connected> {
   );
   return connecting;
 }
-/** Marks the cached MCP set stale so the next `workerMcp()` call reconciles `mcp.json` / `pi-worker-mcp.json`. */
+/** Marks the cached MCP set stale so the next `workerMcp()` call reconciles the user-level `mcp.json`. */
 export function invalidateWorkerMcp() {
   if (shared.settled) shared.stale = true;
 }

@@ -7,21 +7,17 @@ import test from "node:test";
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-mcp-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
-const { closeWorkerMcp, expand, holdWorkerMcp, releaseWorkerMcp, workerMcp, WORKER_MCP_FILE } = await import("./mcp-tools.ts");
+const { closeWorkerMcp, expand, holdWorkerMcp, releaseWorkerMcp, workerMcp } = await import("./mcp-tools.ts");
 const { closeWorkerCodemode, codemodeAgent, codemodeOf, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode } = await import("./worker-codemode.ts");
 const write = (name: string, value: unknown) => writeFileSync(join(AGENT_DIR, name), JSON.stringify(value));
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
 
-test("workers get only the MCP servers the allowlist names, and a call reaches the server", async () => {
-  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, other: { command: process.execPath, args: [fixture] } } });
+test("workers get every enabled server of mcp.json, and a call reaches the server", async () => {
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, off: { command: process.execPath, args: [fixture], enabled: false } } });
   try {
-    // No allowlist file: no MCP tool, no error.
-    assert.deepEqual([(await workerMcp()).extensions.length, (await workerMcp()).errors], [0, []]);
-    await closeWorkerMcp();
-    write(WORKER_MCP_FILE, { servers: ["fixture", "missing"] });
     const { extensions, tools, errors } = await workerMcp();
-    assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"], "`other` is not listed, so it is not started");
-    assert.deepEqual(errors, ["missing: not defined in mcp.json"]);
+    assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"], "off is disabled, so it is not started");
+    assert.deepEqual(errors, []);
     assert.deepEqual(extensions.map((extension) => [extension.name, extension.namespace?.name]), [["workers.mcp.fixture", "fixture"]], "one namespace per server");
     const tool = tools[0] as any;
     assert.match(tool.description, /every call needs a person's approval/);
@@ -32,23 +28,11 @@ test("workers get only the MCP servers the allowlist names, and a call reaches t
 
 test("CIMD config is validated and disabled servers are not connected", async () => {
   write("mcp.json", { mcpServers: { cimd: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" } }, bad: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } } } });
-  write(WORKER_MCP_FILE, { servers: ["cimd", "bad"] });
   try {
     const { tools, errors } = await workerMcp();
     assert.deepEqual(tools, []);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /^server "bad": .*requires oauth\.callbackUrl/);
-  } finally { await closeWorkerMcp(); }
-});
-
-test("a server listed twice is connected once, with one set of tools", async () => {
-  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture", "fixture"] });
-  try {
-    const { extensions, tools, errors } = await workerMcp();
-    assert.deepEqual(errors, []);
-    assert.deepEqual(extensions.map((extension) => extension.name), ["workers.mcp.fixture"]);
-    assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"]);
   } finally { await closeWorkerMcp(); }
 });
 
@@ -71,8 +55,7 @@ test("an HTTP server signed in through Pi's stored OAuth tokens is usable by wor
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
   const { mcpNamespace } = await import("@earendil-works/pi-mcp");
-  write("mcp.json", { mcpServers: { signed: { url }, unsigned: { url: `${url}2` }, header: { url, headers: { Authorization: "Bearer other" } } } });
-  write(WORKER_MCP_FILE, { servers: ["signed"] });
+  write("mcp.json", { mcpServers: { signed: { url } } });
   // Pi's store: keyed `<namespace>|<url>`, as `pi mcp login` writes it.
   write("mcp-auth.json", { [`${mcpNamespace("signed")}|${url}`]: { serverUrl: url, tokens: { access_token: "stored-token", token_type: "Bearer" } } });
   try {
@@ -80,7 +63,7 @@ test("an HTTP server signed in through Pi's stored OAuth tokens is usable by wor
     assert.deepEqual([signed.tools.map((tool) => tool.name), signed.errors], [["mcp__signed__ping"], []]);
     assert.ok(seen.includes("Bearer stored-token"));
     await closeWorkerMcp();
-    write(WORKER_MCP_FILE, { servers: ["unsigned", "header"] });
+    write("mcp.json", { mcpServers: { unsigned: { url: `${url}2` }, header: { url, headers: { Authorization: "Bearer other" } } } });
     const failed = await workerMcp();
     assert.deepEqual([failed.tools, failed.extensions], [[], []]);
     assert.deepEqual(failed.errors.map((error) => error.split(":")[0]).sort(), ["header", "unsigned"]);
@@ -114,7 +97,6 @@ test("an expired Pi sign-in is refreshed by the worker and the rotated tokens ar
   origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const url = `${origin}/mcp`, key = `${mcpNamespace("refreshed")}|${url}`;
   write("mcp.json", { mcpServers: { refreshed: { url } } });
-  write(WORKER_MCP_FILE, { servers: ["refreshed"] });
   write("mcp-auth.json", { [key]: { serverUrl: url, clientInformation: { client_id: "pi-client" }, tokens: { access_token: "old", token_type: "Bearer", refresh_token: "first" }, tokensExpireAt: Date.now() - 1000 } });
   try {
     const connected = await workerMcp();
@@ -149,7 +131,6 @@ test("a worker without code mode has no codemode tool, with it has it beside the
   const { closeDurableRuntime, getDurableRuntime } = await import("./durable-runtime.ts");
   const { CodingTools } = await import("@earendil-works/pi-durable/tools");
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture"] });
   const connected = await workerMcp();
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
   try {
@@ -176,7 +157,6 @@ test("a worker's code mode script calls an MCP tool, and a beforeTool hook sees 
   const { closeDurableRuntime, getDurableRuntime } = await import("./durable-runtime.ts");
   const { defineExtension, hook, ToolTask } = await import("@earendil-works/pi-durable");
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture], description: "fixture server" } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture"] });
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   const seen: { name: string; nested: boolean }[] = [];
   const spy = defineExtension({ name: "spy", hooks: [hook(ToolTask, { beforeTool: async (call: any) => { seen.push({ name: call.name, nested: call.parent !== undefined }); return undefined; } })] });
@@ -201,7 +181,6 @@ test("several servers are separate namespaces in a fixed order, and one script c
   const { closeDurableRuntime, getDurableRuntime } = await import("./durable-runtime.ts");
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   write("mcp.json", { mcpServers: { zeta: { command: process.execPath, args: [fixture] }, alpha: { command: process.execPath, args: [fixture], description: "first" } } });
-  write(WORKER_MCP_FILE, { servers: ["zeta", "alpha"] });
   const connected = await workerMcp();
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
   try {
@@ -223,7 +202,6 @@ test("several servers are separate namespaces in a fixed order, and one script c
 
 test("a server that dies during a call fails that call at once, and the next call connects it again instead of hanging", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture"] });
   try {
     const echo = (await workerMcp()).tools[0] as any;
     const within = <T>(promise: Promise<T>) => Promise.race([promise, new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("hung")), 5000))]);
@@ -237,7 +215,6 @@ test("a server that dies during a call fails that call at once, and the next cal
 
 test("a server that cannot start is reported and leaves the others usable", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, broken: { command: "/nonexistent/server" }, secret: { url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer ${NO_SUCH_VARIABLE_FOR_TEST}" } } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture", "broken", "secret"] });
   try {
     const { tools, errors } = await workerMcp();
     assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"]);
@@ -248,7 +225,6 @@ test("a server that cannot start is reported and leaves the others usable", asyn
 
 test("tools a server marks readOnlyHint are published for pi-guards and say they run without approval", async () => {
   write("mcp.json", { mcpServers: { reader: { command: process.execPath, args: [fixture], env: { FIXTURE_READ_ONLY: "1" } }, writer: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["reader", "writer"] });
   const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")];
   try {
     const { tools } = await workerMcp();
@@ -260,7 +236,6 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
 
 test("a script's result holds the limited content and no raw blocks or _meta", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture"] });
   try {
     const tool = (await workerMcp()).tools[0] as any;
     const result = await tool.execute({ text: "hi" }, {}, {});
@@ -310,12 +285,11 @@ test("the shared connections and sandbox close when the last session holding the
   } finally { await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
 
-test("a set with an unusable server is opened again after a while, keeping the servers that connected", async () => {
-  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  write(WORKER_MCP_FILE, { servers: ["fixture", "later"] });
+test("an enabled server that fails to start is reported, and the set is opened again after a while, keeping the servers that connected", async () => {
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: "/nonexistent/server" } } });
   try {
     const first = await workerMcp();
-    assert.deepEqual(first.errors, ["later: not defined in mcp.json"]);
+    assert.deepEqual(first.errors.map((error) => error.split(":")[0]), ["later"]);
     assert.equal(await workerMcp(), first, "not before the retry delay");
     write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: process.execPath, args: [fixture] } } });
     const { invalidateWorkerMcp } = await import("./mcp-tools.ts");
@@ -366,7 +340,6 @@ test("hidden MCP tools are skipped, auth.provider tokens are sent, and codemode 
       provider_srv: { url, auth: { provider: "acme" }, toolExposure: { secret_op: "hidden" } },
     },
   });
-  write(WORKER_MCP_FILE, { servers: ["fixture", "provider_srv"] });
   setWorkerMcpAuthResolver(async (provider) => provider === "acme" ? "provider-secret" : undefined);
   try {
     const connected = await workerMcp();
