@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, Harness } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime } from "./durable-runtime.ts";
+import { defineDoc, defineExtension, Harness, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, withBashTimeout, WORKER_BASH_TIMEOUT_SECONDS } from "./durable-runtime.ts";
+import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
 
 const TestState = defineDoc<{ value: number }>({ kind: "shared.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
@@ -83,4 +84,55 @@ test("processState gives every copy of the module the same object under the key 
   const first = processState(key, () => ({ n: 1 }));
   assert.equal(other.processState(key, () => ({ n: 2 })), first, "the second init never runs");
   assert.equal((globalThis as Record<symbol, unknown>)[Symbol.for(key)], first);
+});
+
+test("a changed workers.mcp extension is replaced and a dropped one is removed; others keep install-if-missing", async () => {
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  const mcp = (name: string) => defineExtension({ name: `workers.mcp.${name}`, tools: [] }) as Extension<ToolRegistration>;
+  const plain = (name: string) => defineExtension({ name, tools: [] }) as Extension<ToolRegistration>;
+  const a1 = mcp("a"), b1 = mcp("b"), p1 = plain("plain");
+  const runtime = await getDurableRuntime(ctx, "shared-test", [a1, b1, p1]);
+  const a2 = mcp("a"), p2 = plain("plain");
+  await getDurableRuntime(ctx, "shared-test", [a2, p2]);
+  const snapshot = runtime.registry.snapshot();
+  assert.equal(snapshot.extension("workers.mcp.a"), a2);
+  assert.equal(snapshot.extension("workers.mcp.b"), undefined);
+  assert.equal(snapshot.extension("plain"), p1);
+  await closeDurableRuntime(ctx, "shared-test");
+});
+
+test("a registered worker extension is installed by the next getDurableRuntime, and removed after it is unregistered", async () => {
+  const ctx = context(`memory-${crypto.randomUUID()}`);
+  const name = `workers.ext.test-${crypto.randomUUID()}`;
+  const extension = defineExtension({ name, tools: [] }) as Extension<ToolRegistration>;
+  const unregister = registerWorkerExtension(extension);
+  try {
+    const runtime = await getDurableRuntime(ctx, "shared-test");
+    assert.equal(runtime.registry.snapshot().extension(name), extension);
+    unregister();
+    assert.equal(runtime.registry.snapshot().extension(name), extension, "uninstalled by the next getDurableRuntime, not at once");
+    await getDurableRuntime(ctx, "shared-test");
+    assert.equal(runtime.registry.snapshot().extension(name), undefined);
+  } finally {
+    unregister();
+    await closeDurableRuntime(ctx, "shared-test");
+  }
+});
+
+test("a worker extension must carry the workers.ext. prefix", () => {
+  assert.throws(() => registerWorkerExtension(defineExtension({ name: "plain", tools: [] }) as Extension<ToolRegistration>), /workers\.ext\./);
+});
+
+test("worker bash defaults to a 600 second timeout and an explicit one wins", async () => {
+  const seen: unknown[] = [];
+  const bash = { name: "bash", description: "Run a command.", execute: async (args: { timeout?: number }) => { seen.push(args.timeout); return "ok"; } };
+  const other = { name: "read", description: "Read.", execute: async () => "read" };
+  const wrapped = withBashTimeout({ name: "coding-tools", tools: [bash, other] } as any);
+  const [wrappedBash, wrappedOther] = wrapped.tools as any[];
+  await wrappedBash.execute({ command: "true" }, {}, {});
+  await wrappedBash.execute({ command: "true", timeout: 1800 }, {}, {});
+  assert.deepEqual(seen, [WORKER_BASH_TIMEOUT_SECONDS, 1800]);
+  assert.equal(WORKER_BASH_TIMEOUT_SECONDS, 600);
+  assert.match(wrappedBash.description, /600 seconds/);
+  assert.equal(wrappedOther, other);
 });
