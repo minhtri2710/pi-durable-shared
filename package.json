@@ -1,6 +1,6 @@
 {
   "name": "@minhtri2710/pi-durable-shared",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork and pi-schedule extensions.",
   "type": "module",
   "license": "MIT",
