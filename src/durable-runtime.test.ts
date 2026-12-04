@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -49,12 +50,18 @@ test("a failed open closes its storage and releases the lock; a lock left by a d
   const dir = await mkdtemp(join(tmpdir(), "shared-lock-"));
   const ctx = context(`disk-${crypto.randomUUID()}`, dir);
   const real = Harness.open;
+  const { SqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite");
+  const closeStorage = SqliteStorage.prototype.close;
+  const events: string[] = [];
   let storage: any;
   try {
+    // A failed open closes its storage before it releases the lock.
+    SqliteStorage.prototype.close = function (this: any, context) { events.push(`close:${readdirSync(dir).some((name) => name.endsWith(".lock"))}`); return closeStorage.call(this, context); };
     (Harness as any).open = async (opened: any) => { storage = opened; throw new Error("open failed"); };
     await assert.rejects(getDurableRuntime(ctx, "shared-test"), /open failed/);
     (Harness as any).open = real;
     assert.equal(storage.closed, true);
+    assert.deepEqual(events, ["close:true"]);
     assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith(".lock")), []);
     const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
     const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
@@ -64,6 +71,7 @@ test("a failed open closes its storage and releases the lock; a lock left by a d
     assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith(".lock")), []);
   } finally {
     (Harness as any).open = real;
+    SqliteStorage.prototype.close = closeStorage;
     await rm(dir, { recursive: true, force: true });
   }
 });
