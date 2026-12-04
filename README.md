@@ -13,6 +13,7 @@ Install with `npm install @minhtri2710/pi-durable-shared`. Import each as `@minh
 - `search-tools`: `grep` and `find` for workers. `execWithTimeout` takes milliseconds and passes seconds to `exec`.
 - `retention`: removes `pi-mcp-*` temp files that are regular, owned by the current user, mode 0600 and older than 7 days; runs once per process.
 - `project-rules`: the AGENTS.md / CLAUDE.md text for a worker's instructions.
+- `tool-arguments`: `parseJsonStringArguments(schema)`, for a tool's `prepareArguments`: it parses arguments that arrive as a JSON string into the object the schema describes.
 - `testing`: `loadTwice(specifier)`, which loads a module twice as a reload does.
 
 `pi-lint-state` (a `bin`) fails when a file that defines tools or tasks has module-level `let`, `new Map/Set` or a raw `??=` slot instead of `processState`. The consumers run it as `npm run lint:state`, first in `npm test`. It needs ripgrep.
@@ -39,7 +40,7 @@ npm run typecheck   # tsc -p .
 
 ## Publish to npm
 
-Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.0.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
+Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.1.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
 
 ```sh
 npm login            # once, in your terminal
