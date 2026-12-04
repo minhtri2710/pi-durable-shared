@@ -17,14 +17,20 @@ Install with `npm install @minhtri2710/pi-durable-shared`. Import each as `@minh
 
 `pi-lint-state` (a `bin`) fails when a file that defines tools or tasks has module-level `let`, `new Map/Set` or a raw `??=` slot instead of `processState`. The consumers run it as `npm run lint:state`, first in `npm test`. It needs ripgrep.
 
-## Develop with npm link
+## Develop against a local build
+
+`@earendil-works/pi-durable` and `@earendil-works/chord` are peer dependencies, along with pi-ai, pi-coding-agent, pi-tui and typebox. The host supplies them, so the host and this package run one copy of each. Per-copy state, such as the signal tokens made by `defineSignal`, only works within a single copy.
+
+Do not use `npm link`. It symlinks the consumer to this directory, so Node resolves `@earendil-works/pi-durable` from here as a second copy. A token from the host's `defineSignal` is then unknown to the harness opened here, and `harness.signal` throws `Signal ... was not built by defineSignal()`.
+
+Install a real copy of the local build instead:
 
 ```sh
 cd pi-durable-shared && npm install && npm run build
-cd ../pi-swarm && npm link ../pi-durable-shared   # likewise pi-teamwork, pi-orchestrator, pi-schedule
+cd ../pi-swarm && npm install --no-save --install-links ../pi-durable-shared   # likewise pi-teamwork, pi-orchestrator, pi-schedule
 ```
 
-`npm link` makes `node_modules/@minhtri2710/pi-durable-shared` a symlink to this directory, so a consumer runs the built `dist`: run `npm run build` (or `npx tsc -p tsconfig.build.json --watch`) after each change here. A consumer's `npm install` removes the link; run `npm link ../pi-durable-shared` again.
+Run `npm run build` here and repeat the install in the consumer after each change. `--no-save` leaves the consumer's `package.json` alone, and a plain `npm install` in the consumer replaces the copy with the published version.
 
 ```sh
 npm test            # node --test src/*.test.ts
