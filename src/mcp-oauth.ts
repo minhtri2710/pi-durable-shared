@@ -60,7 +60,8 @@ function storeFor(name: string, serverUrl: string): McpOAuthServerStore {
   const legacy = String(new URL(serverUrl)), key = `${mcpNamespace(name)}|${legacy}`;
   return {
     load: () => withFile((states) => ({ result: states[key] ?? states[legacy] })),
-    save: (state) => withFile((states) => { states[key] = state; return { result: undefined, write: true }; }),
+    // The legacy URL-only key is taken over by the namespaced one, as Pi does, so a stale copy never shadows it.
+    save: (state) => withFile((states) => { states[key] = state; delete states[legacy]; return { result: undefined, write: true }; }),
     async withRefreshLock(fn) {
       const dir = getAgentDir();
       mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -374,3 +374,35 @@ test("expand throws for an unset variable and for an empty one", () => {
     assert.throws(() => expand("${MCP_EXPAND_EMPTY}"), /MCP_EXPAND_EMPTY is not set/);
   } finally { delete process.env.MCP_EXPAND_EMPTY; }
 });
+
+test("a wildcard toolExposure hides matching tools, and http with auth is rejected unless https or loopback", async () => {
+  const { toolExposure } = await import("./mcp-tools.ts");
+  assert.equal(toolExposure({ exposure: "direct", toolExposure: { "secret_*": "hidden" } }, "secret_op"), "hidden");
+  assert.equal(toolExposure({ toolExposure: { "secret_*": "hidden", secret_op: "direct" } }, "secret_op"), "direct");
+  assert.equal(toolExposure({}, "x"), undefined);
+  write("mcp.json", { mcpServers: {
+    remote: { url: "http://example.com/mcp", auth: { provider: "acme" } },
+    blank: { url: "https://example.com/mcp", auth: { provider: "" } },
+    badExposure: { command: process.execPath, args: [fixture], exposure: "nope" },
+  } });
+  try {
+    const connected = await workerMcp();
+    assert.deepEqual(connected.errors.map((error) => error.split(":")[0]).sort(), ['server "badExposure"', 'server "blank"', 'server "remote"']);
+    assert.match(connected.errors.find((error) => error.startsWith('server "remote"')) ?? "", /auth requires an https URL/);
+  } finally { await closeWorkerMcp(); }
+});
+
+test("an invalidation while the set is connecting is applied by the next call, without a second set beside the first", async () => {
+  const { invalidateWorkerMcp } = await import("./mcp-tools.ts");
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+  try {
+    const first = workerMcp();
+    invalidateWorkerMcp();
+    write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: process.execPath, args: [fixture] } } });
+    const second = await workerMcp();
+    const opened = await first;
+    assert.notEqual(second, opened);
+    assert.deepEqual(second.served.map((item) => item.name), ["fixture", "later"]);
+    assert.equal(second.links[0], opened.links[0], "the connected server is kept");
+  } finally { await closeWorkerMcp(); }
+});

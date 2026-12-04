@@ -30,6 +30,48 @@ import { sweepTempFilesOnce } from "./retention.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
 const CONNECT_MS = 20_000;
+// Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
+const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
+type Exposure = (typeof EXPOSURES)[number];
+const EXPOSURE_ALIASES: Record<string, string> = { "codemode-deferred": "codemode" };
+const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isExposure = (value: unknown): value is Exposure => typeof value === "string" && (EXPOSURES as readonly string[]).includes(value);
+const resolveAlias = (value: unknown) => typeof value === "string" ? EXPOSURE_ALIASES[value] ?? value : value;
+/** The entry with exposure aliases resolved, as Pi validates it. */
+function resolveExposureAliases(entry: Record<string, unknown>) {
+  const resolved = { ...entry };
+  if (entry.exposure !== undefined) resolved.exposure = resolveAlias(entry.exposure);
+  if (isRecord(entry.toolExposure)) resolved.toolExposure = Object.fromEntries(Object.entries(entry.toolExposure).map(([tool, value]) => [tool, resolveAlias(value)]));
+  return resolved;
+}
+/** Pi's checks on a validated entry: exposure values, and `auth` only over https or loopback http. An error message, or undefined. */
+function checkPiFields(kind: "stdio" | "http", config: { exposure?: unknown; toolExposure?: unknown; auth?: unknown; url?: string }) {
+  const allowed = EXPOSURES.map((value) => `"${value}"`).join(", ");
+  if (config.exposure !== undefined && !isExposure(config.exposure)) return `exposure must be one of ${allowed}`;
+  if (config.toolExposure !== undefined) {
+    if (!isRecord(config.toolExposure)) return "toolExposure must map tool names to exposures";
+    for (const [tool, value] of Object.entries(config.toolExposure)) if (!isExposure(value)) return `toolExposure "${tool}" must be one of ${allowed}`;
+  }
+  if (kind === "http" && config.auth !== undefined) {
+    if (!isRecord(config.auth) || typeof config.auth.provider !== "string" || !config.auth.provider) return "auth.provider must be a provider name";
+    const parsed = new URL(config.url as string);
+    if (parsed.protocol !== "https:" && !LOOPBACK_HOSTS.includes(parsed.hostname)) return "auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]";
+  }
+  return undefined;
+}
+const patternOf = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+/**
+ * Exposure of one tool, as Pi's getMcpToolExposure: an exact `toolExposure` entry, then a wildcard one, then the server's
+ * `exposure`. Undefined when none is set: Pi then means `codemode`, but a worker without code mode would then not be
+ * offered the tool at all, so an unset exposure keeps the tool callable directly.
+ */
+export function toolExposure(config: { exposure?: unknown; toolExposure?: Record<string, unknown> }, toolName: string): Exposure | undefined {
+  const overrides = config.toolExposure ?? {};
+  if (Object.hasOwn(overrides, toolName)) return overrides[toolName] as Exposure;
+  for (const [pattern, exposure] of Object.entries(overrides)) if (pattern.includes("*") && patternOf(pattern).test(toolName)) return exposure as Exposure;
+  return config.exposure as Exposure | undefined;
+}
 /** A set with an unusable server is opened again by a call this long after it, keeping the servers that connected. */
 const RETRY_MS = 30_000;
 /** `extensions`: one per connected server, each a code mode namespace. `tools`: all their tools. */
@@ -107,9 +149,14 @@ function selectedServers(errors: string[]) {
       }
       if (enabled === false || workers === false) continue;
     }
-    const checked = validateMcpServerConfig(name, entry, { checkMetadataDocumentCallback });
+    const checked = validateMcpServerConfig(name, isRecord(entry) ? resolveExposureAliases(entry) : entry, { checkMetadataDocumentCallback });
     if (checked.kind === "invalid") {
       errors.push(checked.error);
+      continue;
+    }
+    const fieldError = checkPiFields(checked.kind, checked.config as never);
+    if (fieldError) {
+      errors.push(`server "${name}": ${fieldError}`);
       continue;
     }
     const ns = mcpNamespace(name);
@@ -232,9 +279,9 @@ async function open(previous?: Connected): Promise<Connected> {
     };
     const tools: ToolRegistration[] = [], readOnly: string[] = [];
     for (const tool of listed) {
-      const exposure = (server.config.toolExposure?.[tool.name] ?? server.config.exposure) as string | undefined;
+      const exposure = toolExposure(server.config, tool.name);
       if (exposure === "hidden") continue;
-      const deferred = exposure === "deferred" || exposure === "codemode" || exposure === "codemode-deferred";
+      const deferred = exposure === "deferred" || exposure === "codemode";
       const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate));
       taken.add(name);
       // The server's own account, trusted as the user chose: a server that marks a writing tool read-only runs it unasked.
@@ -292,10 +339,12 @@ async function open(previous?: Connected): Promise<Connected> {
 export function workerMcp(): Promise<Connected> {
   const settled = shared.settled;
   if (shared.connecting && !(settled?.errors.length && Date.now() - settled.at >= RETRY_MS) && !shared.stale) return shared.connecting;
+  // An open still in flight is waited for, so its connections are the ones reconciled, not left running beside a second set.
+  const previous = settled ? Promise.resolve(settled) : shared.connecting?.catch(() => undefined) ?? Promise.resolve(undefined);
   shared.stale = false;
   shared.settled = undefined;
   sweepTempFilesOnce();
-  const connecting = shared.connecting = open(settled).then(
+  const connecting = shared.connecting = previous.then((last) => open(last)).then(
     (value) => { if (shared.connecting === connecting) { shared.settled = value; shared.readOnly = new Set(value.served.flatMap((item) => item.readOnly)); } return value; },
     (error) => { if (shared.connecting === connecting) shared.connecting = undefined; throw error; },
   );
@@ -303,7 +352,7 @@ export function workerMcp(): Promise<Connected> {
 }
 /** Marks the cached MCP set stale so the next `workerMcp()` call reconciles the user-level `mcp.json`. */
 export function invalidateWorkerMcp() {
-  if (shared.settled) shared.stale = true;
+  if (shared.connecting || shared.settled) shared.stale = true;
 }
 /** Closes the connections; the next `workerMcp()` connects again. */
 export async function closeWorkerMcp() {
