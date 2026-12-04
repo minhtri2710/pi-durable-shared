@@ -8,6 +8,7 @@ Install with `npm install @minhtri2710/pi-durable-shared`. Import each as `@minh
 
 - `process-state`: `processState(key, init)`, the one way to keep state on `globalThis` so it outlives a `/reload` and is shared by every copy of this package in the process. The key is used as given (`pi-guards` reads `pi-worker-mcp`).
 - `durable-runtime`, `session-store`, `session-lock`: the per-session durable harness, its SQLite store and its lock (a stale reclaim claim ages by `ctime`).
+- `worker-extensions`: the worker-extension registry. `registerWorkerExtension(extension)` offers an extension named `workers.ext.<name>` to every durable worker: swarm workers, teamwork tasks and the orchestrator executor. It returns the function that unregisters it. `workerExtensions()` lists the registered ones. The registry is process-wide, so it survives `/reload` and is shared by every copy of this package. Each `getDurableRuntime` installs the registered extensions (a re-registered one replaces the old object) and uninstalls one that was unregistered; only `workers.ext.*` and `workers.mcp.*` names are touched. A runtime open before a registration picks it up at its next `getDurableRuntime`. pi-background is the first user. `workerCodingTools()` gives `bash` a default timeout of 600 seconds; a call's own `timeout` wins.
 - `mcp-tools`, `mcp-oauth`: MCP servers for workers: every server of the user-level `<agent dir>/mcp.json` except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only), connected separately from Pi's own. A switched-off entry is skipped before validation, so it never yields an error. An invalid or failing active server is reported in `errors`, not thrown. `$NAME`, `${NAME}` and `$$` expand in `env` and `headers`. A script sees the limited content, not the server's raw blocks or `_meta`.
 - `worker-codemode`: the code mode sandbox and tool. Scripts run at most `max(4, availableParallelism)` at a time (`PI_CODEMODE_MAX_WORKERS` overrides); one over the limit waits, and leaves the queue when its signal aborts. `configureWorkerCodemode({ inlineBudget })` sets the budget the sandbox is created with.
 - `search-tools`: `grep` and `find` for workers. `execWithTimeout` takes milliseconds and passes seconds to `exec`.
@@ -40,7 +41,7 @@ npm run typecheck   # tsc -p .
 
 ## Publish to npm
 
-Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.1.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
+Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.2.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
 
 ```sh
 npm login            # once, in your terminal
