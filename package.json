@@ -6,6 +6,7 @@
   "license": "MIT",
   "files": [
     "dist",
+    "bin",
     "src/mcp-fixture-server.mjs"
   ],
   "exports": {
@@ -41,5 +42,8 @@
     "@types/proper-lockfile": "4.1.4",
     "typebox": "1.4.7",
     "typescript": "^7.0.2"
+  },
+  "bin": {
+    "pi-lint-state": "bin/lint-state.sh"
   }
 }
