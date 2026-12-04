@@ -13,11 +13,11 @@ const write = (name: string, value: unknown) => writeFileSync(join(AGENT_DIR, na
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
 
 test("workers get every enabled server of mcp.json, and a call reaches the server", async () => {
-  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, off: { command: process.execPath, args: [fixture], enabled: false } } });
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, off: { command: process.execPath, args: [fixture], enabled: false }, noWorkers: { command: process.execPath, args: [fixture], workers: false }, brokenOff: { enabled: false, timeout: -1 }, brokenNoWorkers: { workers: false, timeout: -1 }, loose: { command: process.execPath, args: [fixture], workers: "no" } } });
   try {
     const { extensions, tools, errors } = await workerMcp();
-    assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"], "off is disabled, so it is not started");
-    assert.deepEqual(errors, []);
+    assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"], "off and noWorkers are switched off, so they are not started");
+    assert.deepEqual(errors, ["loose: workers must be true or false"], "switched-off entries are not validated, so only the non-boolean workers is reported");
     assert.deepEqual(extensions.map((extension) => [extension.name, extension.namespace?.name]), [["workers.mcp.fixture", "fixture"]], "one namespace per server");
     const tool = tools[0] as any;
     assert.match(tool.description, /every call needs a person's approval/);
@@ -26,8 +26,8 @@ test("workers get every enabled server of mcp.json, and a call reaches the serve
   } finally { await closeWorkerMcp(); }
 });
 
-test("CIMD config is validated and disabled servers are not connected", async () => {
-  write("mcp.json", { mcpServers: { cimd: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" } }, bad: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } } } });
+test("CIMD config of an enabled server is validated before connecting, and a disabled one is skipped", async () => {
+  write("mcp.json", { mcpServers: { cimd: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" } }, bad: { url: "https://mcp.invalid", oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } }, badOff: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } } } });
   try {
     const { tools, errors } = await workerMcp();
     assert.deepEqual(tools, []);

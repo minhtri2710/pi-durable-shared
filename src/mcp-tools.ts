@@ -92,18 +92,26 @@ async function saveToTempFile(data: string | Uint8Array, extension: string): Pro
   return file;
 }
 
-/** The servers workers use: every server the user-level `<agent dir>/mcp.json` defines that is not `enabled: false`. An invalid one is reported in `errors`. */
+/** The servers workers use: every server the user-level `<agent dir>/mcp.json` defines, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
 function selectedServers(errors: string[]) {
   const defined = (readJson(join(getAgentDir(), "mcp.json")) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
   const chosen: { name: string; kind: "stdio" | "http"; config: any; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
   for (const name of Object.keys(defined)) {
-    const checked = validateMcpServerConfig(name, defined[name], { checkMetadataDocumentCallback });
+    const entry = defined[name];
+    if (entry && typeof entry === "object") {
+      const { enabled, workers } = entry as { enabled?: unknown; workers?: unknown };
+      if (workers !== undefined && typeof workers !== "boolean") {
+        errors.push(`${name}: workers must be true or false`);
+        continue;
+      }
+      if (enabled === false || workers === false) continue;
+    }
+    const checked = validateMcpServerConfig(name, entry, { checkMetadataDocumentCallback });
     if (checked.kind === "invalid") {
       errors.push(checked.error);
       continue;
     }
-    if (checked.config.enabled === false) continue;
     const ns = mcpNamespace(name);
     const existing = namespaces.get(ns);
     if (existing && existing !== name) {
