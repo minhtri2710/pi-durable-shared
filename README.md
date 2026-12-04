@@ -4,7 +4,7 @@ The durable runtime, MCP, search and code mode helpers that pi-orchestrator, pi-
 
 ## Modules
 
-Import each as `pi-durable-shared/<module>` (built to `dist/<module>.js` with `.d.ts`).
+Install with `npm install @minhtri2710/pi-durable-shared`. Import each as `@minhtri2710/pi-durable-shared/<module>` (built to `dist/<module>.js` with `.d.ts`).
 
 - `process-state`: `processState(key, init)`, the one way to keep state on `globalThis` so it outlives a `/reload` and is shared by every copy of this package in the process. The key is used as given (`pi-guards` reads `pi-worker-mcp`).
 - `durable-runtime`, `session-store`, `session-lock`: the per-session durable harness, its SQLite store and its lock (a stale reclaim claim ages by `ctime`).
@@ -24,25 +24,24 @@ cd pi-durable-shared && npm install && npm run build
 cd ../pi-swarm && npm link ../pi-durable-shared   # likewise pi-teamwork, pi-orchestrator, pi-schedule
 ```
 
-`npm link` makes `node_modules/pi-durable-shared` a symlink to this directory, so a consumer runs the built `dist`: run `npm run build` (or `npx tsc -p tsconfig.build.json --watch`) after each change here. A consumer's `npm install` removes the link; run `npm link ../pi-durable-shared` again.
+`npm link` makes `node_modules/@minhtri2710/pi-durable-shared` a symlink to this directory, so a consumer runs the built `dist`: run `npm run build` (or `npx tsc -p tsconfig.build.json --watch`) after each change here. A consumer's `npm install` removes the link; run `npm link ../pi-durable-shared` again.
 
 ```sh
 npm test            # node --test src/*.test.ts
 npm run typecheck   # tsc -p .
 ```
 
-## Publish to GitHub
+## Publish to npm
 
-Consumers depend on `"pi-durable-shared": "github:minhtri2710/pi-durable-shared"`. `npm install` from GitHub runs `prepare`, which builds `dist`, so `dist` is not committed.
+Consumers depend on `"@minhtri2710/pi-durable-shared": "^1.0.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
 
 ```sh
+npm login            # once, in your terminal
 cd pi-durable-shared
-gh repo create minhtri2710/pi-durable-shared --public --source . --remote origin
-# or create it in the web UI and: git remote add origin git@github.com:minhtri2710/pi-durable-shared.git
-git push -u origin main
+npm publish          # publishConfig sets public access
 ```
 
-Then, in each consumer, run `npm install` (this drops the link). To release a change, push here and run `npm update pi-durable-shared` in the consumers. Tag releases (`git tag v1.0.1`) and pin `github:minhtri2710/pi-durable-shared#v1.0.1` when the consumers should not follow `main`.
+To release a change, bump the version (`npm version patch`), run `npm publish`, push the commit and tag, then run `npm update @minhtri2710/pi-durable-shared` in the consumers.
 
 ## Two copies in one process
 

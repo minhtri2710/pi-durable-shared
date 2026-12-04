@@ -1,9 +1,17 @@
 {
-  "name": "pi-durable-shared",
+  "name": "@minhtri2710/pi-durable-shared",
   "version": "1.0.0",
   "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork and pi-schedule extensions.",
   "type": "module",
   "license": "MIT",
+  "keywords": ["pi", "pi-extension", "durable", "mcp", "codemode"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/minhtri2710/pi-durable-shared.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
     "bin",
@@ -19,7 +27,7 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "test": "node --test src/*.test.ts",
     "typecheck": "tsc -p .",
-    "prepare": "npm run build"
+    "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
