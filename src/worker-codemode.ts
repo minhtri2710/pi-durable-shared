@@ -37,7 +37,15 @@ function maxWorkers() {
 const slots = processState("pi-worker-codemode.queue", () => createSemaphore(maxWorkers));
 
 // On globalThis, not module-local: a reloaded module must find the sandbox, not make a second.
-const shared = processState("pi-worker-codemode", () => ({} as { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string> }));
+const shared = processState("pi-worker-codemode", () => ({} as { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string>; inlineBudget?: number }));
+
+/**
+ * Records the `codemode.inlineBudget` the sandbox is created with: the one setting of Pi's that belongs to the shared
+ * sandbox, not to a worker. A sandbox already open keeps the budget it was created with; the next one takes this.
+ */
+export function configureWorkerCodemode(settings: { inlineBudget?: number }) {
+  shared.inlineBudget = settings.inlineBudget;
+}
 
 /**
  * The code mode extension with its tool's `execute` held by the semaphore: a call over the limit waits for a free slot
@@ -54,8 +62,9 @@ export function queued(extension: Extension<ToolRegistration>, semaphore: Semaph
   return { ...extension, tools: [held, ...rest] };
 }
 
-/** The code mode extension every runtime installs, over one sandbox per process; `inlineBudget` applies when the first call creates it. */
-export function workerCodemode(inlineBudget?: number) {
+/** The code mode extension every runtime installs, over one sandbox per process, created with the budget `configureWorkerCodemode` recorded. */
+export function workerCodemode() {
+  const inlineBudget = shared.inlineBudget;
   shared.current ??= (() => {
     const sandbox = new CodemodeSandbox({ memoryLimitBytes: DEFAULT_HEAP_BYTES });
     return {
