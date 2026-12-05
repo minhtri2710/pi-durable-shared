@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-tools-"));
+process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+const { closeWorkerMcp } = await import("./mcp-tools.ts");
+const { selectWorkerTools } = await import("./worker-tools.ts");
+const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
+const configure = (servers: unknown) => writeFileSync(join(AGENT_DIR, "mcp.json"), JSON.stringify({ mcpServers: servers }));
+
+test("plain names select built-in tools, deduplicated and in order", async () => {
+  configure({});
+  try {
+    const selected = await selectWorkerTools(["grep", "read", "grep"]);
+    assert.deepEqual(selected.map((tool) => tool.name), ["grep", "read"]);
+  } finally { await closeWorkerMcp(); }
+});
+
+test("mcp__server__* expands to every connected tool of that server", async () => {
+  configure({ fixture: { command: process.execPath, args: [fixture] } });
+  try {
+    const selected = await selectWorkerTools(["read", "mcp__fixture__*", "mcp__fixture__echo"]);
+    assert.deepEqual(selected.map((tool) => tool.name), ["read", "mcp__fixture__echo"]);
+  } finally { await closeWorkerMcp(); }
+});
+
+test("an unknown name throws and lists the known ones", async () => {
+  configure({});
+  try {
+    await assert.rejects(selectWorkerTools(["read", "nope"]), /Tools must be selected from .*read/);
+  } finally { await closeWorkerMcp(); }
+});
+
+test("a server that is not connected throws and the reason names it", async () => {
+  configure({ broken: { command: process.execPath, args: ["-e", "process.exit(1)"] } });
+  try {
+    await assert.rejects(selectWorkerTools(["mcp__broken__*"]), /MCP server "broken" has no connected tools.*unavailable: .*broken/);
+  } finally { await closeWorkerMcp(); }
+});
