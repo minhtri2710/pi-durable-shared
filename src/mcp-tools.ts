@@ -72,6 +72,45 @@ export function toolExposure(config: { exposure?: unknown; toolExposure?: Record
   for (const [pattern, exposure] of Object.entries(overrides)) if (pattern.includes("*") && patternOf(pattern).test(toolName)) return exposure as Exposure;
   return config.exposure as Exposure | undefined;
 }
+/** Recovery classes a worker can act on: retry later, ask a person, or fix the call. */
+export type McpErrorClass = "TRANSIENT" | "NEEDS_HUMAN" | "BAD_ARGUMENTS";
+const LABELLED = /^\[(?:TRANSIENT|NEEDS_HUMAN|BAD_ARGUMENTS)\] /;
+const JSON_RPC_INVALID_PARAMS = -32602;
+const STATUS_IN_TEXT = /\b(?:HTTP|status(?: code)?)\s*:?\s*([1-5]\d\d)\b|failed with status\s+([1-5]\d\d)\b/i;
+const AUTH_TEXT = /\b(?:unauthori[sz]ed|forbidden|unauthenticated|authentication (?:required|failed)|needs? sign-?in|sign-?in required|oauth|invalid[_ ]token|access denied|permission denied)\b/i;
+const ARGUMENT_TEXT = /\b(?:bad request|invalid (?:params|parameters|arguments?|input|schema|request)|validation (?:error|failed)|missing required|required propert(?:y|ies)|unexpected (?:property|argument))\b|-32602/i;
+const TRANSIENT_TEXT = /\b(?:timed? ?out|timeout|rate[- ]?limit(?:ed)?|too many requests|service unavailable|bad gateway|gateway time-?out|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|EPIPE|ENOTFOUND|socket hang up|network (?:error|unreachable)|fetch failed|connection (?:closed|reset|refused|lost)|temporarily unavailable)\b/i;
+const TRANSIENT_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EAI_AGAIN", "EPIPE", "ENOTFOUND"]);
+
+/**
+ * Classifies an MCP call failure, a thrown error or the text of an `isError` result, by how a worker recovers: retry later
+ * (TRANSIENT), ask a person (NEEDS_HUMAN) or change the call (BAD_ARGUMENTS). Undefined when none fits. An HTTP status
+ * decides before the wording does; by wording alone, authentication outranks bad arguments, which outrank transient.
+ */
+export function classifyMcpError(error: unknown): McpErrorClass | undefined {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const fields = isRecord(error) || error instanceof Error ? (error as unknown as Record<string, unknown>) : {};
+  const name = typeof fields.name === "string" ? fields.name : "";
+  const code = fields.code;
+  const matched = STATUS_IN_TEXT.exec(message);
+  const status = typeof fields.status === "number" ? fields.status : Number(matched?.[1] ?? matched?.[2]);
+  if (status === 401 || status === 403) return "NEEDS_HUMAN";
+  if (status === 400 || status === 422) return "BAD_ARGUMENTS";
+  if (status === 408 || status === 429 || status === 502 || status === 503 || status === 504) return "TRANSIENT";
+  if (name === "McpAuthRequiredError" || name === "McpOAuthAuthorizationRequiredError") return "NEEDS_HUMAN";
+  if (code === JSON_RPC_INVALID_PARAMS) return "BAD_ARGUMENTS";
+  if (name === "McpTimeoutError" || name === "McpConnectionClosedError" || (typeof code === "string" && TRANSIENT_CODES.has(code))) return "TRANSIENT";
+  if (AUTH_TEXT.test(message)) return "NEEDS_HUMAN";
+  if (ARGUMENT_TEXT.test(message)) return "BAD_ARGUMENTS";
+  if (TRANSIENT_TEXT.test(message)) return "TRANSIENT";
+  return undefined;
+}
+/** `message` led by `[CLASS] ` when `error` (default: the message) is classified; unchanged when not, or when already labelled. */
+export function labelMcpError(message: string, error: unknown = message): string {
+  const label = LABELLED.test(message) ? undefined : classifyMcpError(error);
+  return label ? `[${label}] ${message}` : message;
+}
+
 /** A set with an unusable server is opened again by a call this long after it, keeping the servers that connected. */
 const RETRY_MS = 30_000;
 /** `extensions`: one per connected server, each a code mode namespace. `tools`: all their tools. */
@@ -305,12 +344,18 @@ async function open(previous?: Connected): Promise<Connected> {
                 if (link.client === active) link.dead = true;
                 continue;
               }
-              throw error;
+              const labelled = labelMcpError(error instanceof Error ? error.message : String(error), error);
+              if (error instanceof Error && labelled === error.message) throw error;
+              throw new Error(labelled, { cause: error });
             }
           }
           const converted = await toMcpModelContent(server.name, result, { saveOutput: saveToTempFile });
           if (result.isError && !converted.some((block) => block.type === "text" && block.text.trim() !== "")) {
             converted.push({ type: "text", text: `MCP tool ${server.name}/${tool.name} returned an error` });
+          }
+          if (result.isError) {
+            const first = converted.find((block) => block.type === "text");
+            if (first?.type === "text") first.text = labelMcpError(first.text);
           }
           const limited = await limitMcpContent(converted, saveToTempFile);
           // What a script sees is what the model would: the limited content, not the server's raw blocks (which skip the limit), and no `_meta`.

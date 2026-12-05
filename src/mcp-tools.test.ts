@@ -406,3 +406,43 @@ test("an invalidation while the set is connecting is applied by the next call, w
     assert.equal(second.links[0], opened.links[0], "the connected server is kept");
   } finally { await closeWorkerMcp(); }
 });
+
+test("classifyMcpError labels transient, needs-human and bad-argument failures and leaves the rest alone", async () => {
+  const { classifyMcpError, labelMcpError } = await import("./mcp-tools.ts");
+  const { McpHttpError, McpTimeoutError, McpConnectionClosedError, McpError } = await import("@earendil-works/pi-mcp");
+  const named = (message: string, fields: object) => Object.assign(new Error(message), fields);
+  const cases: [unknown, string | undefined][] = [
+    [new McpTimeoutError(1000), "TRANSIENT"],
+    [new McpConnectionClosedError(), "TRANSIENT"],
+    [new McpHttpError(429, "MCP HTTP request failed with status 429"), "TRANSIENT"],
+    [new McpHttpError(503, "unavailable"), "TRANSIENT"],
+    [new Error("MCP HTTP request failed with status 504: gateway"), "TRANSIENT"],
+    [named("connect failed", { code: "ECONNRESET" }), "TRANSIENT"],
+    [new Error("connect ECONNREFUSED 127.0.0.1:1"), "TRANSIENT"],
+    [new Error("rate limit exceeded"), "TRANSIENT"],
+    [new McpHttpError(401, "MCP HTTP request failed with status 401"), "NEEDS_HUMAN"],
+    [new Error("HTTP 403 Forbidden"), "NEEDS_HUMAN"],
+    [new Error("needs sign-in; run: pi mcp login x"), "NEEDS_HUMAN"],
+    [new McpHttpError(400, "MCP HTTP request failed with status 400"), "BAD_ARGUMENTS"],
+    [new McpError(-32602, "Invalid params"), "BAD_ARGUMENTS"],
+    [new Error("Invalid arguments: text must be a string"), "BAD_ARGUMENTS"],
+    ["validation failed: missing required property text", "BAD_ARGUMENTS"],
+    [new Error("not found: no such record"), undefined],
+    [new McpHttpError(500, "MCP HTTP request failed with status 500"), undefined],
+    [undefined, undefined],
+  ];
+  for (const [error, expected] of cases) assert.equal(classifyMcpError(error), expected, String(error instanceof Error ? error.message : error));
+  assert.equal(classifyMcpError(new McpHttpError(429, "HTTP 401 inside the body")), "TRANSIENT", "the status field decides before the wording");
+  assert.equal(labelMcpError("rate limit exceeded"), "[TRANSIENT] rate limit exceeded", "the original message is kept");
+  assert.equal(labelMcpError("[TRANSIENT] rate limit exceeded"), "[TRANSIENT] rate limit exceeded", "not labelled twice");
+  assert.equal(labelMcpError("not found"), "not found");
+});
+
+test("a call that fails is labelled with how to recover, keeping the server's own message", async () => {
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+  try {
+    const echo = (await workerMcp()).tools[0] as any;
+    await assert.rejects(echo.execute({ text: "die" }, {}, {}), (error: Error) => /^\[TRANSIENT\] /.test(error.message) && error.cause instanceof Error && error.message.endsWith(error.cause.message));
+  } finally { await closeWorkerMcp(); }
+});
+
