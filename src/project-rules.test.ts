@@ -52,3 +52,14 @@ test("large repo rules do not evict global user rules", () => {
   assert.match(rules, /LOCAL_RULE/);
   assert.ok(rules.length <= 6010);
 });
+
+test("a long global AGENTS.md reaches the worker whole with the default max", () => {
+  const dir = join(ROOT, "long-global");
+  mkdirSync(dir);
+  writeFileSync(join(AGENT_DIR, "AGENTS.md"), `${"global rule line\n".repeat(600)}END_MARKER`);
+  writeFileSync(join(dir, "AGENTS.md"), "local rule");
+  const rules = projectRules(dir);
+  assert.ok(rules.length > 10000);
+  assert.match(rules, /END_MARKER/);
+  assert.match(rules, /local rule/);
+});
