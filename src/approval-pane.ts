@@ -16,7 +16,7 @@ export type PaneControl = {
 };
 
 export type PaneSpec<V, R extends PaneRow> = {
-  /** Prefixes a parked call's id, as in `swarm:12`; the id `/guards-approve` takes. */
+  /** Prefixes a parked call's id, as in `swarm:12`. */
   host: string;
   /** What a row is called in the key hint: "worker". */
   noun: string;
