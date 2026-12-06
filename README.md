@@ -42,7 +42,7 @@ npm run typecheck   # tsc -p .
 
 ## Publish to npm
 
-Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.4.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
+Consumers depend on `"@minhtri2710/pi-durable-shared": "^2.5.0"`. The package ships a prebuilt `dist`, so installing it runs no scripts. `prepublishOnly` builds and tests before each publish.
 
 ```sh
 npm login            # once, in your terminal
