@@ -300,6 +300,19 @@ test("an enabled server that fails to start is reported, and the set is opened a
   } finally { await closeWorkerMcp(); }
 });
 
+test("the OAuth store reads only the namespaced key: a token under the bare URL is not found", async () => {
+  const { workerAuthProvider } = await import("./mcp-oauth.ts");
+  const { mcpNamespace } = await import("@earendil-works/pi-mcp");
+  const url = "https://mcp.example/v1", file = join(AGENT_DIR, "mcp-auth.json");
+  const state = (token: string) => ({ serverUrl: url, tokens: { access_token: token, token_type: "Bearer" } });
+  const provider = () => workerAuthProvider("remote", { url }, (text) => text);
+  writeFileSync(file, JSON.stringify({ [new URL(url).href]: state("bare") }));
+  assert.equal(await provider().token(), undefined);
+  writeFileSync(file, JSON.stringify({ [new URL(url).href]: state("bare"), [`${mcpNamespace("remote")}|${new URL(url).href}`]: state("namespaced") }));
+  assert.equal(await provider().token(), "namespaced");
+  rmSync(file, { force: true });
+});
+
 test("a write to a symlinked OAuth store keeps the link and changes the real file", async () => {
   const { lstatSync, readFileSync, readdirSync, symlinkSync, mkdirSync: mk } = await import("node:fs");
   const { withFile } = await import("./mcp-oauth.ts");

@@ -57,11 +57,10 @@ function lockSync(file: string) {
 
 /** One server's state, keyed as Pi keys it, with Pi's refresh lock file so Pi and workers never refresh one grant twice. */
 function storeFor(name: string, serverUrl: string): McpOAuthServerStore {
-  const legacy = String(new URL(serverUrl)), key = `${mcpNamespace(name)}|${legacy}`;
+  const key = `${mcpNamespace(name)}|${String(new URL(serverUrl))}`;
   return {
-    load: () => withFile((states) => ({ result: states[key] ?? states[legacy] })),
-    // The legacy URL-only key is taken over by the namespaced one, as Pi does, so a stale copy never shadows it.
-    save: (state) => withFile((states) => { states[key] = state; delete states[legacy]; return { result: undefined, write: true }; }),
+    load: () => withFile((states) => ({ result: states[key] })),
+    save: (state) => withFile((states) => { states[key] = state; return { result: undefined, write: true }; }),
     async withRefreshLock(fn) {
       const dir = getAgentDir();
       mkdirSync(dir, { recursive: true, mode: 0o700 });
