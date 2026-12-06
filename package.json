@@ -1,6 +1,6 @@
 {
   "name": "@minhtri2710/pi-durable-shared",
-  "version": "2.5.0",
+  "version": "3.0.0",
   "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork and pi-schedule extensions.",
   "type": "module",
   "license": "MIT",
@@ -20,8 +20,7 @@
   },
   "files": [
     "dist",
-    "bin",
-    "src/mcp-fixture-server.mjs"
+    "bin"
   ],
   "exports": {
     "./*": {
