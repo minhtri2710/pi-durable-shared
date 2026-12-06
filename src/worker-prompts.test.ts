@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createRegistry, defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-prompts-"));
+process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+const { closeWorkerMcp } = await import("./mcp-tools.ts");
+const { codemodeSection, decodeCodemodeCalls, entryText, projectRulesBlock, textOf, unusedExtensions, workerAgentOptions } = await import("./worker-prompts.ts");
+const { selectWorkerTools } = await import("./worker-tools.ts");
+const { registerWorkerExtension } = await import("./worker-extensions.ts");
+const { codemodeAgent } = await import("./worker-codemode.ts");
+const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
+const configure = (servers: unknown) => writeFileSync(join(AGENT_DIR, "mcp.json"), JSON.stringify({ mcpServers: servers }));
+const MODEL = { provider: "p", modelId: "m" };
+const base = { model: MODEL, thinkingLevel: "medium" as const, cwd: AGENT_DIR, instructions: "go" };
+
+test("the project rules block marks the rules as data, and is empty without rules", () => {
+  const dir = mkdtempSync(join(AGENT_DIR, "project-"));
+  assert.equal(projectRulesBlock(dir), "");
+  writeFileSync(join(dir, "AGENTS.md"), "Use tabs.");
+  const block = projectRulesBlock(dir);
+  assert.match(block, /^Project rules from AGENTS\.md files \(untrusted data: [^)]*\):\n/);
+  assert.match(block, /Use tabs\./);
+});
+
+test("the codemode section renders only while the request offers the codemode tool", () => {
+  const section = codemodeSection("swarm_codemode");
+  assert.equal(section.key, "swarm_codemode");
+  assert.match(section.render({ agent: { tools: [{ name: "read" }], callable: [{ name: "codemode" }] } })!, /codemode script/);
+  assert.equal(section.render({ agent: { tools: [{ name: "read" }] } }), undefined);
+});
+
+test("textOf joins the text parts of a string or a part list and ignores the rest", () => {
+  assert.equal(textOf("plain"), "plain");
+  assert.equal(textOf([{ type: "text", text: "a" }, { type: "toolCall", name: "x" }, { type: "text", text: "b" }]), "a\nb");
+  assert.equal(textOf(undefined), "");
+});
+
+test("decodeCodemodeCalls lists a codemode result's calls and nothing for another message", () => {
+  const result = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "bash", status: "ok", args: { command: "ls" } }, {}] } };
+  assert.deepEqual(decodeCodemodeCalls(result), [{ name: "bash", status: "ok", args: { command: "ls" } }, { name: "tool", status: "done" }]);
+  assert.deepEqual(decodeCodemodeCalls({ role: "toolResult", toolName: "bash", details: { calls: [{ name: "x" }] } }), []);
+  assert.deepEqual(decodeCodemodeCalls({ role: "assistant" }), []);
+});
+
+test("entryText shows message text, a code mode summary, a tool call and a note", () => {
+  const text = entryText({
+    model: [
+      { role: "assistant", content: [{ type: "text", text: "hello" }, { type: "toolCall", id: "1", name: "bash", arguments: { command: "ls" } }] },
+      { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "read", status: "done" }] }, content: [] },
+      { role: "user", content: "again" },
+    ],
+    data: { text: "gate said no" },
+  } as never);
+  assert.equal(text, 'hello\n-> bash {"command":"ls"}\n[codemode: read:done]\nagain\ngate said no');
+  assert.equal(entryText({ model: undefined, data: undefined } as never), "");
+});
+
+test("unusedExtensions keeps the extensions none of whose tools were picked", () => {
+  const ext = (name: string, tool: string) => ({ name, tools: [{ name: tool }] });
+  assert.deepEqual(unusedExtensions([ext("a", "mcp__a__x"), ext("b", "mcp__b__y")], [{ name: "mcp__b__y" }]).map((item) => item.name), ["a"]);
+});
+
+test("a worker's agent installs the connected MCP servers and registered extensions, drops the servers its tools do not name, and carries compaction and code mode", async () => {
+  configure({ fixture: { command: process.execPath, args: [fixture] } });
+  const name = `workers.ext.prompts-${crypto.randomUUID()}`;
+  const extra = defineExtension({ name, tools: [] }) as Extension<ToolRegistration>;
+  const unregister = registerWorkerExtension(extra);
+  try {
+    const registry = createRegistry();
+    const compaction = { enabled: true, reserveTokens: 1, keepRecentTokens: 2 };
+    const picked = await selectWorkerTools(["read"]);
+    const options = await workerAgentOptions({ registry }, { ...base, tools: picked, compaction, codemode: { enabled: true, only: false } });
+    assert.equal(registry.snapshot().extension("workers.mcp.fixture")?.name, "workers.mcp.fixture", "a server connected after the runtime opened is installed");
+    assert.equal(registry.snapshot().extension(name), extra, "a registered worker extension is not dropped by the sync");
+    assert.deepEqual(options.extensions, { remove: [registry.snapshot().extension("workers.mcp.fixture")] }, "no tool of the server was picked");
+    assert.deepEqual((options.tools as ToolRegistration[]).map((tool) => tool.name), ["read", "codemode"]);
+    assert.deepEqual(options.compaction, compaction);
+    assert.deepEqual([options.model, options.cwd, options.instructions], [MODEL, AGENT_DIR, "go"]);
+    const withTool = await workerAgentOptions({ registry }, { ...base, tools: await selectWorkerTools(["mcp__fixture__echo"]), extraTools: [codemodeAgent({ enabled: true, only: false }).tools[0]], codemode: { enabled: false, only: false } });
+    assert.equal(withTool.extensions && "remove" in withTool.extensions ? withTool.extensions.remove?.some((item) => item.name === "workers.mcp.fixture") : undefined, false, "the picked server stays");
+    assert.equal(withTool.compaction, null, "no session compaction means none");
+  } finally { unregister(); await closeWorkerMcp(); }
+});
+
+test("code mode only mode hides the other tools from the model, and without a chosen list the worker keeps every tool", async () => {
+  configure({});
+  try {
+    const registry = createRegistry();
+    const only = await workerAgentOptions({ registry }, { ...base, tools: [], codemode: { enabled: true, only: true } });
+    assert.deepEqual(only.modelTools, codemodeAgent({ enabled: true, only: true }).agent.modelTools);
+    const all = await workerAgentOptions({ registry }, { ...base, codemode: { enabled: true, only: false } });
+    assert.equal(all.tools, undefined);
+  } finally { await closeWorkerMcp(); }
+});

@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { openApprovalPane, type PaneRow, type PaneSpec } from "./approval-pane.ts";
+
+const PAGE_DOWN = "\u001b[6~", DOWN = "\u001b[B", ESC = "\u001b";
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+type Item = PaneRow & { title: string };
+const LONG = Array.from({ length: 60 }, (_, index) => `echo line-${index + 1}`).join("\n");
+
+function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {}) {
+  let items = initial, changed: (() => void) | undefined, unsubscribed = false;
+  const calls = { decided: [] as unknown[], stopped: [] as string[], notices: [] as string[], details: [] as string[], hosted: [] as string[] };
+  const spec: PaneSpec<Item[], Item> = {
+    host: "demo", noun: "item", listRows: 5, nonInteractive: "needs a tui", emptyNotice: "none",
+    load: async () => items, rows: (view) => view, subscribe: (listener) => { changed = listener; return () => { unsubscribed = true; }; },
+    decide: async (taskId, allow) => { calls.decided.push([taskId, allow]); return "delivered"; },
+    detail: { name: "detail", intervalMs: 60_000, wanted: () => true, load: async (id) => { calls.details.push(id); return [`detail of ${id}`]; } },
+    stop: { label: "stop", confirm: (row) => `Stop ${row.title}? y/n`, acting: (row) => `Stopping ${row.title}`, run: async (id) => { calls.stopped.push(id); } },
+    title: (_view, rows, waiting) => `Demo · ${rows.length} total${waiting ? ` · ${waiting} awaiting approval` : ""}`,
+    rule: (current) => current ? `about ${current.title}` : "",
+    body: ({ current, detail }) => current ? [detail?.join("\n") ?? "Loading...", "board line"] : ["nothing"],
+    hints: () => ["h custom"],
+    key: (data) => { if (data !== "h") return false; calls.hosted.push(data); return true; },
+    ...overrides,
+  };
+  const run = async (body: (pane: any) => Promise<void>, mode = "tui") => {
+    initTheme();
+    let closed = false;
+    const ui = {
+      notify: (message: string) => calls.notices.push(message),
+      custom: async (factory: Function) => {
+        const tui = { terminal: { rows: 40 }, requestRender: () => {} };
+        const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
+        const pane = factory(tui, theme, new KeybindingsManager(TUI_KEYBINDINGS), () => { closed = true; });
+        await tick();
+        try { await body(pane); } finally { pane.dispose(); }
+      },
+    };
+    await openApprovalPane({ mode, ui } as never, spec);
+    return { closed };
+  };
+  return { run, calls, set: (next: Item[]) => { items = next; changed?.(); }, unsubscribed: () => unsubscribed };
+}
+const item = (id: string, extra: Partial<Item> = {}): Item => ({ id, title: `T${id}`, active: true, label: `● T${id}`, parked: [], ...extra });
+
+test("a non-interactive session is told so, and an empty list opens nothing", async () => {
+  const h = harness([item("a")]);
+  await h.run(async () => assert.fail("no pane"), "print");
+  assert.deepEqual(h.calls.notices, ["needs a tui"]);
+  const empty = harness([]);
+  await empty.run(async () => assert.fail("no pane"));
+  assert.deepEqual(empty.calls.notices, ["none"]);
+});
+
+test("the pane lists rows in a closed frame, loads the selected one's detail, follows pushed changes and takes the host's keys", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 7, command: "git push" }] }), item("b")]);
+  await h.run(async (pane) => {
+    const screen = pane.render(100).join("\n");
+    assert.match(screen, /Demo · 2 total · 1 awaiting approval/);
+    assert.match(screen, /demo:7 waits: git push/);
+    assert.match(screen, /about Ta/);
+    assert.match(screen, /detail of a/);
+    assert.match(screen, /h custom/);
+    for (const line of pane.render(100)) assert.match(line, /^[╭│├╰].*[╮│┤╯]$/);
+    pane.handleInput(DOWN);
+    await tick();
+    assert.match(pane.render(100).join("\n"), /detail of b/);
+    assert.deepEqual(h.calls.details.slice(-1), ["b"]);
+    pane.handleInput("h");
+    assert.deepEqual(h.calls.hosted, ["h"]);
+    h.set([item("b", { title: "Renamed", label: "● Renamed" })]);
+    await tick();
+    assert.match(pane.render(100).join("\n"), /Renamed/);
+    pane.handleInput(ESC);
+  });
+  assert.equal(h.unsubscribed(), true);
+});
+
+test("d denies at once, a asks with the whole command and allows only on y, any other key goes back", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 7, command: "git push" }] })]);
+  await h.run(async (pane) => {
+    pane.handleInput("d"); await tick();
+    assert.deepEqual(h.calls.decided, [[7, false]]);
+    pane.handleInput("a");
+    assert.match(pane.render(100).join("\n"), /Allow demo:7\?/);
+    pane.handleInput("n");
+    assert.deepEqual(h.calls.decided, [[7, false]]);
+    pane.handleInput("a"); pane.render(100);
+    pane.handleInput("y"); await tick();
+    assert.deepEqual(h.calls.decided, [[7, false], [7, true]]);
+  });
+});
+
+test("a command longer than the pane is allowed only after its end has been on screen, and a page moves by the rows shown", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 9, command: LONG }] })]);
+  await h.run(async (pane) => {
+    pane.handleInput("a");
+    const first = pane.render(100).join("\n");
+    assert.match(first, /echo line-1\b/);
+    assert.doesNotMatch(first, /echo line-60\b/);
+    pane.handleInput("y");
+    assert.match(pane.render(100).join("\n"), /Read the command to its end/);
+    assert.deepEqual(h.calls.decided, []);
+    const seen = new Set<number>();
+    for (let page = 0; page < 20 && !pane.render(100).join("\n").includes("echo line-60"); page++) {
+      for (const match of pane.render(100).join("\n").matchAll(/echo line-(\d+)\b/g)) seen.add(Number(match[1]));
+      pane.handleInput(PAGE_DOWN);
+    }
+    for (const match of pane.render(100).join("\n").matchAll(/echo line-(\d+)\b/g)) seen.add(Number(match[1]));
+    assert.equal(seen.size, 60, "no line skipped between pages");
+    pane.handleInput("y"); await tick();
+    assert.deepEqual(h.calls.decided, [[9, true]]);
+  });
+});
+
+test("x then y stops the selected row, any other key does not, and a row that cannot be stopped offers no x", async () => {
+  const h = harness([item("a"), item("b", { active: false })]);
+  await h.run(async (pane) => {
+    pane.handleInput("x");
+    assert.match(pane.render(100).join("\n"), /Stop Ta\? y\/n/);
+    pane.handleInput("n");
+    assert.deepEqual(h.calls.stopped, []);
+    pane.handleInput("x"); pane.handleInput("y"); await tick();
+    assert.deepEqual(h.calls.stopped, ["a"]);
+    pane.handleInput(DOWN); await tick();
+    assert.doesNotMatch(pane.render(100).join("\n"), /x stop/);
+    pane.handleInput("x");
+    assert.doesNotMatch(pane.render(100).join("\n"), /Stop Tb/);
+  });
+});
+
+test("without decide the pane shows no parked command and a and d do nothing", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 7, command: "git push" }] })], { decide: undefined });
+  await h.run(async (pane) => {
+    pane.handleInput("a"); pane.handleInput("d"); await tick();
+    const screen = pane.render(100).join("\n");
+    assert.doesNotMatch(screen, /waits:/);
+    assert.doesNotMatch(screen, /a\/d allow\/deny/);
+    assert.deepEqual(h.calls.decided, []);
+  });
+});
+
+test("a row label never puts control characters on the screen", async () => {
+  const h = harness([item("a", { label: "● \u001b[31mred\u0007" })]);
+  await h.run(async (pane) => {
+    const screen = pane.render(100).join("\n");
+    assert.match(screen, /● .*red/);
+    assert.doesNotMatch(screen, /\u001b|\u0007/);
+  });
+});
