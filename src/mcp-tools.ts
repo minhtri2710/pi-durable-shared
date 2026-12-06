@@ -26,13 +26,16 @@ import {
 } from "@earendil-works/pi-mcp";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
 import { processState } from "./process-state.ts";
-import { sweepTempFilesOnce } from "./retention.ts";
+import { MCP_TEMP_PREFIX, sweepTempFilesOnce } from "./retention.ts";
+import { WORKER_MCP_NAME } from "./guards-host.ts";
+import { MCP_PREFIX } from "./worker-extensions.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
 const CONNECT_MS = 20_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 type Exposure = (typeof EXPOSURES)[number];
+// Pi-wire-compat, not legacy: Pi 1.8.0's core/mcp-servers.js (MCP_EXPOSURE_ALIASES) still accepts "codemode-deferred" in mcp.json, so a file Pi loads must load here. Remove with Pi's alias.
 const EXPOSURE_ALIASES: Record<string, string> = { "codemode-deferred": "codemode" };
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -121,7 +124,7 @@ type AuthResolver = (provider: string) => Promise<string | undefined>;
 // On globalThis, not module-local: a /reload loads this module again, and its own variable would open the servers a second
 // time while the first set stays open. `holders`: the sessions of pi-swarm and pi-teamwork using the set; the last to let go closes it.
 // `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
-const shared = processState("pi-worker-mcp", () => ({} as { connecting?: Promise<Connected>; settled?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean }));
+const shared = processState(WORKER_MCP_NAME, () => ({} as { connecting?: Promise<Connected>; settled?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean }));
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
@@ -168,7 +171,7 @@ const expandAll = (record?: Record<string, string>) => record && Object.fromEntr
 
 async function saveToTempFile(data: string | Uint8Array, extension: string): Promise<string> {
   const safeExt = extension.startsWith(".") ? extension : `.${extension}`;
-  const file = join(tmpdir(), `pi-mcp-${randomUUID()}${safeExt}`);
+  const file = join(tmpdir(), `${MCP_TEMP_PREFIX}${randomUUID()}${safeExt}`);
   await writeFile(file, data, { flag: "wx", mode: 0o600 });
   return file;
 }
@@ -368,7 +371,7 @@ async function open(previous?: Connected): Promise<Connected> {
         },
       }) as ToolRegistration);
     }
-    served.push({ name: server.name, fingerprint: server.fingerprint, link, readOnly, extension: defineExtension({ name: `workers.mcp.${server.name}`, namespace: { name: server.name, description: server.config.description ?? `MCP server ${server.name}` }, tools }) as Extension<ToolRegistration> });
+    served.push({ name: server.name, fingerprint: server.fingerprint, link, readOnly, extension: defineExtension({ name: `${MCP_PREFIX}${server.name}`, namespace: { name: server.name, description: server.config.description ?? `MCP server ${server.name}` }, tools }) as Extension<ToolRegistration> });
   }
   // Ordered by name, so the same worker selects the same extensions after a restart.
   served.sort((a, b) => a.name.localeCompare(b.name));

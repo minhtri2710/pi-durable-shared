@@ -10,7 +10,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-wo
 import { setWorkerMcpAuthResolver } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
 import { databasePath, openSessionStore, type SessionStore } from "./session-store.ts";
-import { WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-extensions.ts";
+import { MCP_PREFIX, WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-extensions.ts";
 
 // `settling` keys are the host package's id type: swarm's submission ids, teamwork's workflow ids.
 export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string | number> };
@@ -31,11 +31,11 @@ const UsageWatermarkDoc = defineDoc<{ reported: Record<string, JsonRepresentatio
 const runtimes = () => processState("pi-durable-extension.runtimes", () => new Map<string, CachedRuntime>());
 
 /** What a worker's `bash` call with no `timeout` gets, in seconds. */
-export const WORKER_BASH_TIMEOUT_SECONDS = 600;
+const WORKER_BASH_TIMEOUT_SECONDS = 600;
 const BASH_TIMEOUT_NOTE = ` With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; pass a larger timeout for a longer one, or run it with pi-background when that tool is available.`;
 
 /** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS`; an explicit `timeout` is validated and used as given. */
-export function withBashTimeout(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
+function withBashTimeout(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
   return {
     ...extension,
     tools: extension.tools?.map((tool) => tool.name !== "bash" ? tool : {
@@ -174,16 +174,16 @@ function defaultReport(report: Report) {
   }
 }
 
-const MCP_PREFIX = "workers.mcp.";
 const isManaged = (name: string) => name.startsWith(MCP_PREFIX) || name.startsWith(WORKER_EXTENSION_PREFIX);
 /**
- * Makes the registry's `workers.mcp.*` and `workers.ext.*` extensions exactly `extensions`' ones: a changed one (another object under the
+ * Makes the registry's `workers.mcp.*` and `workers.ext.*` extensions exactly `extensions`' ones plus the registered worker extensions (so a caller cannot drop them): a changed one (another object under the
  * same name) is replaced, one no longer listed is uninstalled. Each install publishes a registry and wakes every parked
  * call, so an unchanged extension is left alone. Other extensions are installed only when missing: one already there by
  * name stays, also the copy an instance before /reload installed (the guards and the board keep their per-instance state
  * on globalThis, so an earlier copy reaches the live instance).
  */
 export function syncWorkerMcpExtensions(registry: Registry, extensions: readonly Extension<ToolRegistration>[]) {
+  extensions = [...extensions, ...workerExtensions()];
   const wanted = new Set(extensions.map((extension) => extension.name));
   for (const installed of registry.snapshot().installed()) if (isManaged(installed.name) && !wanted.has(installed.name)) registry.uninstall(installed);
   for (const extension of extensions) {
@@ -217,7 +217,7 @@ export async function getDurableRuntime(ctx: ExtensionContext, namespace: string
   if (closingAgain) { await closingAgain; throw new Error("Durable runtime closed while opening"); }
   if (runtimes().get(path) !== cached) throw new Error("Durable runtime closed while opening");
   if (cached.sessionId !== sessionId) throw new Error("Durable session identity mismatch");
-  syncWorkerMcpExtensions(cached.registry, [...extensions, ...workerExtensions()]);
+  syncWorkerMcpExtensions(cached.registry, extensions);
   syncModels(cached.models, ctx.modelRegistry);
   cached.harness.resume();
   return cached;

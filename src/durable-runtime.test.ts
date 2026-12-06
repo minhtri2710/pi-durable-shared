@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineExtension, Harness, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, withBashTimeout, WORKER_BASH_TIMEOUT_SECONDS } from "./durable-runtime.ts";
+import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
 
@@ -124,15 +124,11 @@ test("a worker extension must carry the workers.ext. prefix", () => {
 });
 
 test("worker bash defaults to a 600 second timeout and an explicit one wins", async () => {
+  const bash = (await workerCodingTools()).tools!.find((tool) => tool.name === "bash") as any;
   const seen: unknown[] = [];
-  const bash = { name: "bash", description: "Run a command.", execute: async (args: { timeout?: number }) => { seen.push(args.timeout); return "ok"; } };
-  const other = { name: "read", description: "Read.", execute: async () => "read" };
-  const wrapped = withBashTimeout({ name: "coding-tools", tools: [bash, other] } as any);
-  const [wrappedBash, wrappedOther] = wrapped.tools as any[];
-  await wrappedBash.execute({ command: "true" }, {}, {});
-  await wrappedBash.execute({ command: "true", timeout: 1800 }, {}, {});
-  assert.deepEqual(seen, [WORKER_BASH_TIMEOUT_SECONDS, 1800]);
-  assert.equal(WORKER_BASH_TIMEOUT_SECONDS, 600);
-  assert.match(wrappedBash.description, /600 seconds/);
-  assert.equal(wrappedOther, other);
+  const api = { env: { exec: async (_command: string, options: { timeout?: number }) => { seen.push(options.timeout); return { ok: true, value: { exitCode: 0 } }; } }, output() {}, diagnostic() {}, retainedOutput: () => ({ text: "", truncated: false }) };
+  await bash.execute({ command: "true" }, api, {});
+  await bash.execute({ command: "true", timeout: 1800 }, api, {});
+  assert.deepEqual(seen, [600, 1800]);
+  assert.match(bash.description, /600 seconds/);
 });

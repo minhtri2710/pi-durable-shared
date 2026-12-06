@@ -1,6 +1,9 @@
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
 import { processState } from "./process-state.ts";
 
+/** Every MCP server's extension is named `workers.mcp.<server>`; `syncWorkerMcpExtensions` installs and uninstalls only names with this prefix or `WORKER_EXTENSION_PREFIX`. */
+export const MCP_PREFIX = "workers.mcp.";
+
 /** Every registered worker extension is named `workers.ext.<name>`; `getDurableRuntime` installs and uninstalls only names with this prefix. */
 export const WORKER_EXTENSION_PREFIX = "workers.ext.";
 
