@@ -25,13 +25,13 @@ function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {
     key: (data) => { if (data !== "h") return false; calls.hosted.push(data); return true; },
     ...overrides,
   };
-  const run = async (body: (pane: any) => Promise<void>, mode = "tui") => {
+  const run = async (body: (pane: any) => Promise<void>, mode = "tui", rows = 40) => {
     initTheme();
     let closed = false;
     const ui = {
       notify: (message: string) => calls.notices.push(message),
       custom: async (factory: Function) => {
-        const tui = { terminal: { rows: 40 }, requestRender: () => {} };
+        const tui = { terminal: { rows }, requestRender: () => {} };
         const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
         const pane = factory(tui, theme, new KeybindingsManager(TUI_KEYBINDINGS), () => { closed = true; });
         await tick();
@@ -148,5 +148,24 @@ test("a row label never puts control characters on the screen", async () => {
     const screen = pane.render(100).join("\n");
     assert.match(screen, /● .*red/);
     assert.doesNotMatch(screen, /\u001b|\u0007/);
+  });
+});
+
+test("on a terminal too short for any command row, y does not allow what was never shown; once it fits, the end must be read", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 4, command: "git push --force" }] })]);
+  await h.run(async (pane) => {
+    pane.handleInput("a"); pane.render(100);
+    pane.handleInput("y"); await tick();
+    assert.deepEqual(h.calls.decided, []);
+    assert.match(pane.render(100).join("\n"), /Terminal too small/);
+  }, "tui", 8);
+  const roomy = harness([item("a", { parked: [{ taskId: 4, command: "git push --force" }] })]);
+  await roomy.run(async (pane) => {
+    pane.handleInput("a");
+    const lines = pane.render(100);
+    assert.match(lines.join("\n"), /git push --force/);
+    assert.ok(lines.length <= Math.floor(40 * 0.9), "the pane fits the rows the overlay allows");
+    pane.handleInput("y"); await tick();
+    assert.deepEqual(roomy.calls.decided, [[4, true]]);
   });
 });

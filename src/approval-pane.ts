@@ -4,6 +4,8 @@ import { type KeybindingsManager, matchesKey, replaceControlCharacters, SelectLi
 /** One selectable row of the pane: a worker or a workflow. `label` is its list line, mark included; the pane removes its control characters. */
 export type PaneRow = { id: string; active: boolean; label: string; parked: readonly { taskId: number; command: string }[] };
 type Theme = { fg(color: string, text: string): string };
+/** Rows the overlay keeps free above and below it. */
+const OVERLAY_MARGIN = 1;
 
 /** What a host's `key` hook can do to the pane. */
 export type PaneControl = {
@@ -139,7 +141,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     rebuild();
     loadDetail();
     // The rows the body is shown in, as the last render had them: a page is that many rows, no more.
-    let viewport = 1;
+    let viewport = 1, tooSmall = false;
     const act = (label: string, run: () => Promise<string | void>) => {
       note = `${label}...`;
       void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { reload(); tui.requestRender(); });
@@ -173,15 +175,18 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         bottom.push(border(`╰${"─".repeat(inner + 2)}╯`));
         // Overlays render their component directly, outside the layout pass that clips a ScrollView, so the body is
         // windowed here, in the rows the pane's maxHeight leaves after the list and the keys.
-        const height = Math.max(12, Math.floor(tui.terminal.rows * 0.9));
+        // As the overlay is laid out: 90% of the terminal, less its margin above and below. A short terminal may leave the body no row.
+        const height = Math.min(Math.floor(tui.terminal.rows * 0.9), tui.terminal.rows - 2 * OVERLAY_MARGIN);
         // Wrapped, never cut: what y allows is every line of the command.
         const shown = asking ? next.command.split("\n").flatMap((line) => wrapTextWithAnsi(replaceControlCharacters(line), inner))
           : spec.body({ view, current, detail: current && current.id === bodyOf ? body : undefined, width: inner, theme });
-        const room = Math.max(1, Math.min(shown.length, height - top.length - bottom.length));
+        const room = Math.max(0, Math.min(shown.length, height - top.length - bottom.length));
         viewport = room;
+        tooSmall = asking && room === 0 && shown.length > 0;
         if (asking) {
           commandScroll = Math.max(0, Math.min(commandScroll, shown.length - room));
-          seenEnd ||= commandScroll + room >= shown.length;
+          // Nothing of the command is on screen when no row fits, so nothing has been read.
+          seenEnd ||= !tooSmall && commandScroll + room >= shown.length;
         } else {
           // The newest rows stay in view until the user scrolls up, and again once they scroll back to the end.
           scroll = tail ? Math.max(0, shown.length - room) : Math.max(0, Math.min(scroll, shown.length - room));
@@ -198,6 +203,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
           const taskId = approving, live = current?.parked[0]?.taskId === taskId && !!spec.decide, yes = matchesKey(data, "y") && live;
           if (keybindings.matches(data, "tui.select.pageUp")) commandScroll = Math.max(0, commandScroll - page);
           else if (keybindings.matches(data, "tui.select.pageDown")) commandScroll += page;
+          else if (yes && tooSmall) note = "Terminal too small to show the command; enlarge it before allowing.";
           else if (yes && !seenEnd) note = "Read the command to its end before allowing it.";
           else {
             approving = undefined; commandScroll = 0;
@@ -229,5 +235,5 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
       invalidate() { list.invalidate(); },
       dispose() { closed = true; clearInterval(timer); unsubscribe(); },
     };
-  }, { overlay: true, overlayOptions: { anchor: "top-right", width: "60%", minWidth: 60, maxHeight: "90%", margin: 1 } });
+  }, { overlay: true, overlayOptions: { anchor: "top-right", width: "60%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN } });
 }
