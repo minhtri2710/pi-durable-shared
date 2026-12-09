@@ -41,3 +41,15 @@ test("a server that is not connected throws and the reason names it", async () =
     await assert.rejects(selectWorkerTools(["mcp__broken__*"]), /MCP server "broken" has no connected tools.*unavailable: .*broken/);
   } finally { await closeWorkerMcp(); }
 });
+
+test("mcp__server__* takes only that server's tools: a server whose name continues another's, and a hyphenated one, resolve apart", async () => {
+  const server = { command: process.execPath, args: [fixture] };
+  configure({ a: server, a__b: server, "my-srv": server });
+  try {
+    assert.deepEqual((await selectWorkerTools(["mcp__a__*"])).map((tool) => tool.name), ["mcp__a__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__a__b__*"])).map((tool) => tool.name), ["mcp__a__b__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__my-srv__*"])).map((tool) => tool.name), ["mcp__my_srv__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__my_srv__*"])).map((tool) => tool.name), ["mcp__my_srv__echo"]);
+    await assert.rejects(selectWorkerTools(["mcp__my__*"]), /MCP server "my" has no connected tools/);
+  } finally { await closeWorkerMcp(); }
+});
