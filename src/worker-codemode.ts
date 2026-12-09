@@ -86,8 +86,9 @@ export function workerCodemode() {
  * direct call, so a role's tool list and the guards' approvals still bound what a script can do.
  */
 export function codemodeAgent(config: WorkerCodemode | undefined) {
+  // Without code mode only an extension a host already installed needs removing; the sandbox is not created for it.
+  if (!config?.enabled) { const installed = shared.current?.extension; return { tools: [] as ToolRegistration[], agent: installed ? { extensions: { remove: [installed] } } : {} }; }
   const extension = workerCodemode(), tool = extension.tools![0];
-  if (!config?.enabled) return { tools: [] as ToolRegistration[], agent: { extensions: { remove: [extension] } } };
   return { tools: [tool], agent: config.only ? { modelTools: [tool] } : {} };
 }
 
