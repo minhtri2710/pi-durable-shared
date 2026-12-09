@@ -195,8 +195,10 @@ export function syncWorkerMcpExtensions(registry: Registry, extensions: readonly
 
 /** `options` apply when the runtime is created; a runtime already open keeps the settings it was opened with. */
 export async function getDurableRuntime(ctx: ExtensionContext, namespace: string, extensions: readonly Extension<ToolRegistration>[] = [], options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void } = {}): Promise<DurableRuntime> {
-  if (typeof ctx.modelRegistry?.getApiKeyForProvider === "function") {
-    setWorkerMcpAuthResolver((provider) => ctx.modelRegistry.getApiKeyForProvider(provider));
+  // Read once: a ctx goes stale after /reload, and the resolver outlives this call.
+  const { modelRegistry } = ctx;
+  if (typeof modelRegistry?.getApiKeyForProvider === "function") {
+    setWorkerMcpAuthResolver((provider) => modelRegistry.getApiKeyForProvider(provider));
   }
   const { sessionId, path } = databasePath(ctx, namespace);
   let cached: CachedRuntime | undefined;
@@ -233,7 +235,9 @@ async function createDurableRuntime(ctx: ExtensionContext, namespace: string, se
     const models = createModels();
     syncModels(models, ctx.modelRegistry);
     const { onReport, ...settings } = options;
-    harness = await Harness.open(store.storage, { models: () => models, registry, env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? ctx.cwd }), onReport: onReport ?? defaultReport, settings: { restartLimit: 3, ...settings } }, BACKGROUND_CONTEXT);
+    // Read once: the env callback outlives this call, and a ctx goes stale after /reload.
+    const defaultCwd = ctx.cwd;
+    harness = await Harness.open(store.storage, { models: () => models, registry, env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? defaultCwd }), onReport: onReport ?? defaultReport, settings: { restartLimit: 3, ...settings } }, BACKGROUND_CONTEXT);
     const runtime = { harness, registry, models, sessionId, releaseLock: store.releaseLock, persistent: store.persistent, settling: new Set<string | number>() };
     runtimes().set(path, runtime);
     harness.resume();

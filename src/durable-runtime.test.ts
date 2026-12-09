@@ -8,6 +8,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineExtension, Harness, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
+import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
 
@@ -131,4 +132,15 @@ test("worker bash defaults to a 600 second timeout and an explicit one wins", as
   await bash.execute({ command: "true", timeout: 1800 }, api, {});
   assert.deepEqual(seen, [600, 1800]);
   assert.match(bash.description, /600 seconds/);
+});
+
+test("the worker MCP auth resolver keeps the registry it was set with, not whatever the ctx holds after a reload", async () => {
+  const ctx = context(`memory-${crypto.randomUUID()}`) as { modelRegistry?: unknown };
+  const registry = { getAll: () => [], getProvider: () => undefined, getApiKeyForProvider: async (provider: string) => `key-${provider}` };
+  ctx.modelRegistry = registry;
+  await getDurableRuntime(ctx as never, "shared-test");
+  ctx.modelRegistry = undefined;
+  const state = (globalThis as Record<symbol, { authResolver?: (provider: string) => Promise<string | undefined> } | undefined>)[Symbol.for(WORKER_MCP_NAME)];
+  assert.equal(await state?.authResolver?.("acme"), "key-acme");
+  await closeDurableRuntime(ctx as never, "shared-test");
 });
