@@ -37,3 +37,15 @@ test("a directory that is no repository, or has no commit, is refused with a rea
   git(empty, "init", "-q");
   await assert.rejects(createWorktree(empty, "teamwork", "w-0"), /at least one commit/);
 });
+
+test("a name that is not one safe path segment is refused before anything is created", async () => {
+  for (const name of ["../escape", "a/b", "..", "a..b", "-x", ".hidden", "", "a b", "x.lock", "x."]) {
+    await assert.rejects(createWorktree(repo, "swarm", name), /worktree name must be one path segment/, JSON.stringify(name));
+  }
+  assert.equal(existsSync(join(root, "repo.swarm-worktrees", "escape")), false);
+  assert.equal(existsSync(join(root, "escape")), false);
+  assert.equal(git(repo, "branch", "--list", "swarm/*"), "");
+  const tree = await createWorktree(repo, "swarm", "w-1.a_b");
+  assert.equal(tree.branch, "swarm/w-1.a_b");
+  await tree.undo();
+});
