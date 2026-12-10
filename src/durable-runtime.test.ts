@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { CompactionTask, defineDoc, defineExtension, Harness, hook, ProviderDoc, type Conversation, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { closeDurableRuntime, flushDurableUsage, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
 import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
@@ -134,6 +135,17 @@ test("worker bash defaults to a 600 second timeout and an explicit one wins", as
   await bash.execute({ command: "true", timeout: 1800 }, api, {});
   assert.deepEqual(seen, [600, 1800]);
   assert.match(bash.description, /600 seconds/);
+});
+
+test("worker read has a description without the opening Devin's content filter rejects, and still reads a file", async (t) => {
+  const read = (await workerCodingTools()).tools!.find((tool) => tool.name === "read") as any;
+  assert.doesNotMatch(read.description, /Read the contents of a file|text files and images/);
+  assert.match(read.description, /^Read a file\. Supports text and image files \(.*\)\. Images are sent as attachments\./);
+  const dir = await mkdtemp(join(tmpdir(), "worker-read-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "a.txt"), "hello\n");
+  const result = await read.execute({ path: "a.txt" }, { env: new NodeExecutionEnv({ cwd: dir }), diagnostic() {}, output() {} }, {});
+  assert.equal(result.structuredOutput, "hello\n");
 });
 
 test("the worker MCP auth resolver keeps the registry it was set with, not whatever the ctx holds after a reload", async () => {

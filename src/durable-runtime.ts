@@ -9,6 +9,7 @@ import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { setWorkerMcpAuthResolver } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
+import { readDescription } from "./read-description.ts";
 import { databasePath, openSessionStore, type SessionStore } from "./session-store.ts";
 import { MCP_PREFIX, WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-extensions.ts";
 import { armWorkerRequest, cancelWorkerWarmingForOwner, noteWorkerRequest, settleWorkerConversation, stopWorkerWarming, takeWorkerWarmUsage } from "./worker-warming.ts";
@@ -75,11 +76,11 @@ const WarmingExtension = defineExtension({
 const WORKER_BASH_TIMEOUT_SECONDS = 600;
 const BASH_TIMEOUT_NOTE = ` With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; pass a larger timeout for a longer one, or run it with pi-background when that tool is available.`;
 
-/** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS`; an explicit `timeout` is validated and used as given. */
-function withBashTimeout(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
+/** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS` (an explicit `timeout` is validated and used as given) and `read` described as `readDescription` says. */
+function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
   return {
     ...extension,
-    tools: extension.tools?.map((tool) => tool.name !== "bash" ? tool : {
+    tools: extension.tools?.map((tool) => tool.name === "read" ? { ...tool, description: readDescription(tool.description) } : tool.name !== "bash" ? tool : {
       ...tool,
       description: tool.description + BASH_TIMEOUT_NOTE,
       execute: (args: any, api: any, context: any) => tool.execute({ ...args, timeout: args.timeout ?? WORKER_BASH_TIMEOUT_SECONDS }, api, context),
@@ -87,11 +88,11 @@ function withBashTimeout(extension: Extension<ToolRegistration>): Extension<Tool
   };
 }
 
-/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with Pi 1.9.0's lightweight WASM image processor; `bash` times out after 10 minutes unless the call passes a `timeout`. */
+/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with Pi 1.9.0's lightweight WASM image processor; `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the description `readDescription` gives. */
 export async function workerCodingTools(): Promise<Extension<ToolRegistration>> {
   // A failed build is not kept: the next call tries again.
   return codingTools.built ??= createNodePiImages()
-    .then((images) => withBashTimeout(createCodingTools({ images }) as Extension<ToolRegistration>))
+    .then((images) => forWorkers(createCodingTools({ images }) as Extension<ToolRegistration>))
     .catch((error) => { codingTools.built = undefined; throw error; });
 }
 
