@@ -8,7 +8,8 @@ const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-tools-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const { closeWorkerMcp } = await import("./mcp-tools.ts");
-const { selectWorkerTools } = await import("./worker-tools.ts");
+const { offeredWorkerTool, selectWorkerTools } = await import("./worker-tools.ts");
+const { registerWorkerExtension } = await import("./worker-extensions.ts");
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
 const configure = (servers: unknown) => writeFileSync(join(AGENT_DIR, "mcp.json"), JSON.stringify({ mcpServers: servers }));
 
@@ -52,4 +53,14 @@ test("mcp__server__* takes only that server's tools: a server whose name continu
     assert.deepEqual((await selectWorkerTools(["mcp__my_srv__*"])).map((tool) => tool.name), ["mcp__my_srv__echo"]);
     await assert.rejects(selectWorkerTools(["mcp__my__*"]), /MCP server "my" has no connected tools/);
   } finally { await closeWorkerMcp(); }
+});
+
+test("offeredWorkerTool is true only while a registered worker extension offers the tool", () => {
+  assert.equal(offeredWorkerTool("skill_search"), false);
+  const unregister = registerWorkerExtension({ name: "workers.ext.fake-skills", tools: [{ name: "skill_search" }] } as never);
+  try {
+    assert.equal(offeredWorkerTool("skill_search"), true);
+    assert.equal(offeredWorkerTool("other"), false);
+  } finally { unregister(); }
+  assert.equal(offeredWorkerTool("skill_search"), false);
 });
