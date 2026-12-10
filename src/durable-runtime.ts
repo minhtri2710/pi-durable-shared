@@ -1,8 +1,8 @@
 import { access } from "node:fs/promises";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { JsonRepresentation, JsonValue } from "@earendil-works/chord/json";
 import { createModels, createProvider, type Api, type AssistantMessageEventStream, type Model, type MutableModels, type ProviderStreams, type Usage } from "@earendil-works/pi-ai";
-import { defineDoc, Harness, createRegistry, type Extension, type Harness as DurableHarness, type Registry, type Report, type ToolRegistration } from "@earendil-works/pi-durable";
+import { CompactionTask, defineDoc, defineExtension, GenerationTask, Harness, hook, createRegistry, ProviderDoc, type Extension, type Harness as DurableHarness, type HookApi, type Registry, type Report, type ToolRegistration } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
@@ -11,6 +11,7 @@ import { setWorkerMcpAuthResolver } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
 import { databasePath, openSessionStore, type SessionStore } from "./session-store.ts";
 import { MCP_PREFIX, WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-extensions.ts";
+import { armWorkerRequest, cancelWorkerWarmingForOwner, noteWorkerRequest, settleWorkerConversation, stopWorkerWarming, takeWorkerWarmUsage } from "./worker-warming.ts";
 
 // `settling` keys are the host package's id type: swarm's submission ids, teamwork's workflow ids.
 export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string | number> };
@@ -29,6 +30,46 @@ const UsageWatermarkDoc = defineDoc<{ reported: Record<string, JsonRepresentatio
 });
 
 const runtimes = () => processState("pi-durable-extension.runtimes", () => new Map<string, CachedRuntime>());
+
+/** The conversation's provider sessionId, the key its requests are warmed under. */
+async function providerSessionId(api: HookApi, context: Context) {
+  return (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
+}
+
+/**
+ * Feeds worker-warming the signals of the conversations that select it (every one that keeps the default selection): each
+ * request is armed for warming, a finished or failed run settles it, and a compaction stops it, since the summarized
+ * prefix the cache entry holds is gone. A conversation that does not select it is never warmed.
+ */
+const WarmingExtension = defineExtension({
+  name: "pi.shared.warming",
+  hooks: [
+    hook(GenerationTask, {
+      beforeRequest: async (_request, api, context) => {
+        const sessionId = await providerSessionId(api, context);
+        if (sessionId) armWorkerRequest(sessionId);
+        return undefined;
+      },
+      afterResponse: async (message, api, context) => {
+        if (message.stopReason !== "error" && message.stopReason !== "aborted") return;
+        const sessionId = await providerSessionId(api, context);
+        if (sessionId) settleWorkerConversation(sessionId);
+      },
+      afterRun: async (_run, api, context) => {
+        const sessionId = await providerSessionId(api, context);
+        if (sessionId) settleWorkerConversation(sessionId);
+        return undefined;
+      },
+    }),
+    hook(CompactionTask, {
+      beforeCompact: async (_compaction, api, context) => {
+        const sessionId = await providerSessionId(api, context);
+        if (sessionId) stopWorkerWarming(sessionId);
+        return undefined;
+      },
+    }),
+  ],
+}) as Extension<ToolRegistration>;
 
 /** What a worker's `bash` call with no `timeout` gets, in seconds. */
 const WORKER_BASH_TIMEOUT_SECONDS = 600;
@@ -94,6 +135,10 @@ function diffUsage(latest: Usage, prev: Usage | undefined): Usage | undefined {
  * `pi.appendUsage()`, using a durable watermark doc so restarts and `/reload` never double-count.
  */
 export async function flushDurableUsage(runtime: DurableRuntime, pi: Pick<ExtensionAPI, "appendUsage">, kind: string, note?: string): Promise<void> {
+  // Warm usage is in memory only, never in the harness: what a crash loses was never reported, so nothing is counted twice.
+  for (const item of takeWorkerWarmUsage(runtime.models)) {
+    try { pi.appendUsage({ kind: "cache_warm", provider: item.provider, model: item.model, usage: item.usage, note: `${kind} worker cache warming` }); } catch {}
+  }
   let total;
   try { total = await runtime.harness.usage(BACKGROUND_CONTEXT); } catch { return; }
   const entries = Object.entries(total.models);
@@ -130,7 +175,12 @@ function syncModels(target: MutableModels, source: ModelRegistry) {
     const sourceProvider = source.getProvider(id);
     const api: ProviderStreams = {
       stream: (model, context, options) => source.stream(model, context, options) as AssistantMessageEventStream,
-      streamSimple: (model, context, options) => source.streamSimple(model, context, options),
+      // A worker request is captured for warming; a refresh goes to `source` directly, so it is never captured again.
+      streamSimple: (model, context, options) => {
+        const stream = source.streamSimple(model, context, options);
+        if (options?.sessionId) noteWorkerRequest(options.sessionId, { model, context, options, source, owner: target });
+        return stream;
+      },
     };
     target.setProvider(createProvider<Api>({
       id,
@@ -231,7 +281,7 @@ async function createDurableRuntime(ctx: ExtensionContext, namespace: string, se
   try {
     store = await openSessionStore(ctx, namespace);
     const registry = createRegistry();
-    for (const extension of [...extensions, ...workerExtensions()]) registry.install(extension);
+    for (const extension of [WarmingExtension, ...extensions, ...workerExtensions()]) registry.install(extension);
     const models = createModels();
     syncModels(models, ctx.modelRegistry);
     const { onReport, ...settings } = options;
@@ -259,6 +309,7 @@ export async function closeDurableRuntime(ctx: ExtensionContext, namespace: stri
     const runtime = found ?? await opening!.catch(() => undefined);
     if (!runtime) return;
     if (runtimes().get(path) === runtime) runtimes().delete(path);
+    cancelWorkerWarmingForOwner(runtime.models);
     try { await runtime.harness.close(BACKGROUND_CONTEXT); }
     finally { await runtime.releaseLock(); }
   })().finally(() => closing.delete(path));

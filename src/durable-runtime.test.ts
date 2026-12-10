@@ -4,10 +4,12 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, defineExtension, Harness, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { closeDurableRuntime, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
+import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { CompactionTask, defineDoc, defineExtension, Harness, hook, ProviderDoc, type Conversation, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { closeDurableRuntime, flushDurableUsage, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
+import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
@@ -143,4 +145,110 @@ test("the worker MCP auth resolver keeps the registry it was set with, not whate
   const state = (globalThis as Record<symbol, { authResolver?: (provider: string) => Promise<string | undefined> } | undefined>)[Symbol.for(WORKER_MCP_NAME)];
   assert.equal(await state?.authResolver?.("acme"), "key-acme");
   await closeDurableRuntime(ctx as never, "shared-test");
+});
+
+/**
+ * A ModelRegistry with one model that caches prompts for five minutes, answering each request with the next reply. Every
+ * answer reports a 500k-token cache read, so the next request's prompt is large enough that an idle refresh pays.
+ */
+function warmRegistry(replies: string[]) {
+  const model = {
+    id: "warm-model", name: "warm-model", api: "warm-api", provider: "warm", baseUrl: "", reasoning: false, input: ["text"],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, contextWindow: 1_000_000, maxTokens: 8192, promptCache: { short: 300 },
+  } as unknown as Model<Api>;
+  const calls: SimpleStreamOptions[] = [];
+  const registry = {
+    calls,
+    model,
+    getAll: () => [model],
+    getProvider: () => undefined,
+    hasConfiguredAuth: () => true,
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "key" }),
+    streamSimple(_model: Model<Api>, _context: unknown, options?: SimpleStreamOptions) {
+      calls.push(options!);
+      const stream = createAssistantMessageEventStream();
+      const text = options?.maxTokens === 1 ? "." : replies.shift() ?? "done";
+      const message = { role: "assistant", content: [{ type: "text", text }], api: "warm-api", provider: "warm", model: "warm-model", stopReason: "stop", timestamp: Date.now(),
+        usage: { input: 10, output: 1, cacheRead: 500_000, cacheWrite: 0, totalTokens: 500_011, cost: { input: 0.01, output: 0.01, cacheRead: 0.05, cacheWrite: 0, total: 0.07 } } } as AssistantMessage;
+      queueMicrotask(() => stream.push({ type: "done", reason: "stop", message }));
+      return stream;
+    },
+  };
+  return registry;
+}
+
+/** Submits `content` and waits until the run, with its afterRun hooks, is over. */
+async function run(worker: Conversation, content: string) {
+  await worker.submit({ type: "input", content }, BACKGROUND_CONTEXT);
+  await worker.waitForIdle(BACKGROUND_CONTEXT);
+}
+
+async function warmWorker(t: TestContext, replies: string[] = [], extensions: Extension<ToolRegistration>[] = []) {
+  configureWorkerWarming(() => "idle");
+  t.after(() => configureWorkerWarming(() => "off"));
+  const registry = warmRegistry(replies);
+  const ctx = { ...context(`memory-${crypto.randomUUID()}`), modelRegistry: registry };
+  const runtime = await getDurableRuntime(ctx, "shared-warm-test", extensions);
+  t.after(() => closeDurableRuntime(ctx, "shared-warm-test"));
+  const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "warm", modelId: "warm-model" }, compaction: { keepRecentTokens: 1 } } }, BACKGROUND_CONTEXT);
+  const sessionId = (await runtime.harness.snapshot(ProviderDoc, worker.id, BACKGROUND_CONTEXT))!.sessionId;
+  return { ctx, runtime, registry, worker, sessionId };
+}
+
+test("a worker request is warmed under its provider sessionId, and the finished run settles it to idle", async (t) => {
+  const { registry, worker, sessionId } = await warmWorker(t);
+  await run(worker, "go");
+  assert.equal(registry.calls.at(-1)?.sessionId, sessionId);
+  assert.equal(workerWarmingStatus(sessionId)?.phase, "idle");
+});
+
+test("a warm refresh replays through the session registry, not the wrapper, and its usage is flushed as cache_warm", async (t) => {
+  const { runtime, registry, worker, sessionId } = await warmWorker(t);
+  await run(worker, "go");
+  // The second request's context carries the first answer's reported usage; its warm timer is the mocked one.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await run(worker, "again");
+  const startedAt = workerWarmingStatus(sessionId)!.startedAt;
+  const requests = registry.calls.length;
+  t.mock.timers.tick(270_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(registry.calls.length, requests + 1);
+  assert.equal(registry.calls.at(-1)?.maxTokens, 1);
+  assert.equal(workerWarmingStatus(sessionId)?.startedAt, startedAt, "the refresh did not pass the wrapper, which would have restarted the run");
+  const appended: any[] = [];
+  await flushDurableUsage(runtime, { appendUsage: (record) => appended.push(record) }, "test");
+  const warm = appended.filter((record) => record.kind === "cache_warm");
+  assert.equal(warm.length, 1);
+  assert.equal(warm[0].provider, "warm");
+  assert.equal(warm[0].model, "warm-model");
+  assert.equal(warm[0].usage.cacheRead, 500_000);
+});
+
+test("a compaction stops warming its conversation", async (t) => {
+  // Decides the summary itself after the warming hook ran, so no summary request reaches the model.
+  const summarize = defineExtension({ name: "summarize", hooks: [hook(CompactionTask, { beforeCompact: () => ({ kind: "summary", summary: "short" }) })] }) as Extension<ToolRegistration>;
+  const { runtime, registry, worker, sessionId } = await warmWorker(t, ["first answer ".repeat(50)], [summarize]);
+  await run(worker, "go");
+  await run(worker, "again");
+  assert.ok(workerWarmingStatus(sessionId));
+  const requests = registry.calls.length;
+  await runtime.harness.waitForTask(await worker.compact(undefined, BACKGROUND_CONTEXT), BACKGROUND_CONTEXT);
+  assert.equal(registry.calls.length, requests, "no summary request");
+  assert.equal(workerWarmingStatus(sessionId), undefined);
+});
+
+test("closing the runtime cancels its warming", async (t) => {
+  const { ctx, worker, sessionId } = await warmWorker(t);
+  await run(worker, "go");
+  assert.ok(workerWarmingStatus(sessionId));
+  await closeDurableRuntime(ctx, "shared-warm-test");
+  assert.equal(workerWarmingStatus(sessionId), undefined);
+});
+
+test("a conversation that does not select the warming extension is not warmed", async (t) => {
+  const { runtime, sessionId: _ } = await warmWorker(t);
+  const other = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "warm", modelId: "warm-model" }, extensions: [] } }, BACKGROUND_CONTEXT);
+  const sessionId = (await runtime.harness.snapshot(ProviderDoc, other.id, BACKGROUND_CONTEXT))!.sessionId;
+  await run(other, "go");
+  assert.equal(workerWarmingStatus(sessionId), undefined);
 });
