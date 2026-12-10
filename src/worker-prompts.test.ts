@@ -60,6 +60,34 @@ test("entryText shows message text, a code mode summary, a tool call and a note"
   assert.equal(entryText({ model: undefined, data: undefined } as never), "");
 });
 
+const codemodeTool = { name: "codemode", description: "Run JavaScript; call tools with api(name, args).", parameters: {} };
+const baseline = { model: [{ role: "system", content: "", sections: { instructions: "<instructions>\nDo the task.\n</instructions>", swarm_codemode: "Use codemode." }, toolsAdded: [{ name: "read", description: "Read a file.", parameters: {} }, codemodeTool], timestamp: 1 }] };
+
+test("entryText sums up a baseline system entry as one line of its sections and tools", () => {
+  assert.equal(entryText(baseline as never), "[system] sections: instructions, swarm_codemode; tools: +read, +codemode");
+});
+
+test("entryText marks a system patch's removed section and removed tool, after its base content", () => {
+  const patch = { model: [{ role: "system", content: "Also be brief.", sections: { swarm_codemode: null, notes: "n" }, toolsRemoved: [{ name: "read" }], timestamp: 2 }] };
+  assert.equal(entryText(patch as never), "[system] Also be brief.; sections: swarm_codemode (removed), notes; tools: -read");
+});
+
+test("entryText caps a system summary at 400 characters", () => {
+  const many = { model: [{ role: "system", content: "", toolsAdded: Array.from({ length: 100 }, (_, i) => ({ name: `tool_${i}`, description: "", parameters: {} })), timestamp: 3 }] };
+  assert.equal(entryText(many as never).length, 400);
+});
+
+test("entryText in full shows a system entry's section text and tool descriptions, and uncut tool call arguments", () => {
+  const text = entryText(baseline as never, { full: true });
+  assert.ok(text.startsWith("[system] sections: instructions, swarm_codemode; tools: +read, +codemode\n\n"));
+  assert.ok(text.includes("<instructions>\nDo the task.\n</instructions>\n\nUse codemode."));
+  assert.ok(text.includes("## tool codemode\nRun JavaScript; call tools with api(name, args)."));
+  const long = "x".repeat(300);
+  const call = { model: [{ role: "assistant", content: [{ type: "toolCall", id: "1", name: "bash", arguments: { command: long } }] }] };
+  assert.equal(entryText(call as never, { full: true }), `-> bash {"command":"${long}"}`);
+  assert.equal(entryText(call as never).length, "-> bash ".length + 200);
+});
+
 test("unusedExtensions keeps the extensions none of whose tools were picked", () => {
   const ext = (name: string, tool: string) => ({ name, tools: [{ name: tool }] });
   assert.deepEqual(unusedExtensions([ext("a", "mcp__a__x"), ext("b", "mcp__b__y")], [{ name: "mcp__b__y" }]).map((item) => item.name), ["a"]);

@@ -1,4 +1,5 @@
 import type { AgentChange, EntryRecord, Extension, ModelRef, ToolRegistration } from "@earendil-works/pi-durable";
+import { getSystemMessageText, type SystemMessage } from "@earendil-works/pi-ai";
 import type { CompactionSettings } from "@earendil-works/pi-coding-agent";
 import { syncWorkerMcpExtensions, type DurableRuntime } from "./durable-runtime.ts";
 import { workerMcp } from "./mcp-tools.ts";
@@ -36,15 +37,43 @@ export function decodeCodemodeCalls(message: { role?: string; toolName?: string;
   return Array.isArray(rows) ? rows.map((row) => ({ name: String(row.name ?? "tool"), status: String(row.status ?? "done"), ...(row.args !== undefined ? { args: row.args } : {}) })) : [];
 }
 
-/** What an entry says, for a transcript: message text of any role, tool and code mode call summaries, or a note's `data.text`. */
-export function entryText(entry: Pick<EntryRecord, "model" | "data">): string {
+const SYSTEM_SUMMARY_MAX = 400;
+
+/** One line for a system message: its base content, its section keys in order (` (removed)` for null) and its tool changes. */
+function systemSummary(message: SystemMessage): string {
+  const parts = [
+    textOf(message.content).replace(/\s+/g, " ").trim(),
+    ...message.sections && Object.keys(message.sections).length ? [`sections: ${Object.entries(message.sections).map(([key, value]) => value === null ? `${key} (removed)` : key).join(", ")}`] : [],
+    ...message.toolsAdded?.length || message.toolsRemoved?.length ? [`tools: ${[...(message.toolsAdded ?? []).map((tool) => `+${tool.name}`), ...(message.toolsRemoved ?? []).map((tool) => `-${tool.name}`)].join(", ")}`] : [],
+  ].filter(Boolean);
+  const line = ["[system]", parts.join("; ")].filter(Boolean).join(" ");
+  return line.length > SYSTEM_SUMMARY_MAX ? `${line.slice(0, SYSTEM_SUMMARY_MAX - 1)}…` : line;
+}
+
+/**
+ * A system message in full: its summary line, which names the removed sections and tools, then its content and section
+ * texts (pi-ai's `getSystemMessageText`), then each added tool's declaration. A message alone does not tell whether it
+ * leads the transcript or patches it, so it is not framed as either.
+ */
+function systemFull(message: SystemMessage): string {
+  return [systemSummary(message), getSystemMessageText(message), ...(message.toolsAdded ?? []).map((tool) => `## tool ${tool.name}\n${tool.description}`)].filter(Boolean).join("\n\n");
+}
+
+/**
+ * What an entry says, for a transcript: message text of any role, tool and code mode call summaries, a system message's
+ * summary line, or a note's `data.text`. `full` shows a system message's whole prompt and tool declarations, and tool call
+ * arguments uncut.
+ */
+export function entryText(entry: Pick<EntryRecord, "model" | "data">, options: { full?: boolean } = {}): string {
+  const cut = (text: string) => options.full ? text : text.slice(0, 200);
   const messages = (entry.model ?? []).flatMap((message) => {
+    if (message.role === "system") return [options.full ? systemFull(message) : systemSummary(message)];
     const calls = decodeCodemodeCalls(message as never);
-    if (calls.length) return [`[codemode: ${calls.map((call) => `${call.name}:${call.status}`).join(", ").slice(0, 200)}]`];
+    if (calls.length) return [`[codemode: ${cut(calls.map((call) => `${call.name}:${call.status}`).join(", "))}]`];
     if (typeof message.content === "string") return [message.content];
     return message.content.flatMap((part) => {
       if (part.type === "text") return [part.text];
-      if (part.type === "toolCall") return [`-> ${part.name} ${(JSON.stringify((part as { arguments?: unknown }).arguments ?? {}) ?? "").slice(0, 200)}`];
+      if (part.type === "toolCall") return [`-> ${part.name} ${cut(JSON.stringify((part as { arguments?: unknown }).arguments ?? {}) ?? "")}`];
       return [];
     });
   });
