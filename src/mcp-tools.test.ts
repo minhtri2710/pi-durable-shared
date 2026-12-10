@@ -234,6 +234,16 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
   assert.equal(shared.readOnly, undefined, "closed connections publish nothing");
 });
 
+test("a tool whose parameter names providers reject is deferred, so only scripts reach it; a plain one stays declared", async () => {
+  write("mcp.json", { mcpServers: { odd: { command: process.execPath, args: [fixture], env: { FIXTURE_ODD_PARAM: "1" } }, plain: { command: process.execPath, args: [fixture] } } });
+  try {
+    const { tools } = await workerMcp();
+    assert.deepEqual(tools.map((tool) => [tool.name, tool.deferred === true]), [["mcp__odd__echo", true], ["mcp__plain__echo", false]]);
+    const result = await (tools[0] as any).execute({ text: "hi" }, {}, {});
+    assert.deepEqual(result.output, [{ type: "text", text: "echo: hi" }], "still callable");
+  } finally { await closeWorkerMcp(); }
+});
+
 test("a script's result holds the limited content and no raw blocks or _meta", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {

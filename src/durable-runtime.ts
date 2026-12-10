@@ -46,7 +46,7 @@ function withBashTimeout(extension: Extension<ToolRegistration>): Extension<Tool
   };
 }
 
-/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with Pi 1.8.0's lightweight WASM image processor; `bash` times out after 10 minutes unless the call passes a `timeout`. */
+/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with Pi 1.9.0's lightweight WASM image processor; `bash` times out after 10 minutes unless the call passes a `timeout`. */
 export async function workerCodingTools(): Promise<Extension<ToolRegistration>> {
   // A failed build is not kept: the next call tries again.
   return codingTools.built ??= createNodePiImages()
