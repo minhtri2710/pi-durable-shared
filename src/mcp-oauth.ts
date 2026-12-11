@@ -18,7 +18,7 @@ const REFRESH_LOCK_STALE_MS = 20_000, REFRESH_LOCK_WAIT_MS = 25_000, REFRESH_LOC
 const FILE_LOCK_ATTEMPTS = 10, FILE_LOCK_DELAY_MS = 20;
 const CLIENT_NAME = "pi";
 // Pi's Client ID Metadata Documents list `/callback` on localhost and 127.0.0.1; a client signed in through one needs it to refresh.
-const DOCUMENTS = { baseUrl: "https://pi.dev/oauth", listsRedirectUrl: (callbackUrl: string) => { const url = new URL(callbackUrl); return url.hostname !== "[::1]" && url.pathname === "/callback"; } };
+const DOCUMENTS = { baseUrl: "https://pi.dev/oauth", listsRedirectUrl: (callbackUrl: string) => { if (!URL.canParse(callbackUrl)) return false; const url = new URL(callbackUrl); return url.hostname !== "[::1]" && url.pathname === "/callback"; } };
 export const checkMetadataDocumentCallback = (callbackUrl: string | undefined) => callbackUrl === undefined || DOCUMENTS.listsRedirectUrl(callbackUrl) ? undefined : 'oauth.clientRegistration "cimd" requires oauth.callbackUrl on localhost or 127.0.0.1 with path /callback';
 
 type States = Record<string, McpOAuthState>;
