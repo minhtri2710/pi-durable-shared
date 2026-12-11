@@ -33,23 +33,36 @@ export async function acquireLock(lockPath: string): Promise<number | undefined>
           const claimInfo = await stat(claim).catch(() => undefined);
           // ctime, not mtime: a hard link is made without touching the file's mtime, which is when the lock was written, so only ctime says when this claim was made.
           if (claimInfo && Date.now() - claimInfo.ctimeMs >= STALE_CLAIM_MS) {
-            await unlink(claim).catch((unlinkErr: unknown) => { if (errorCode(unlinkErr) !== "ENOENT") throw unlinkErr; });
+            // Only the stale claim just seen: one another reclaimer made since is its, and stays.
+            await unlinkIfSame(claim, claimInfo.ino);
             continue;
           }
           throw new Error(`Durable runtime lock of exited pid ${pid} is being reclaimed; if no Pi opens this session, remove ${claim}`);
         }
         throw error;
       }
+      const claimIno = (await stat(claim).catch(() => undefined))?.ino;
+      if (claimIno === undefined) continue;
       try {
-        if (await readFile(claim, "utf8") === contents) await unlink(lockPath).catch((error: unknown) => { if (errorCode(error) !== "ENOENT") throw error; });
+        // The lock goes only while it is still the file the claim links, so a lock written since its removal stays.
+        if (await readFile(claim, "utf8") === contents) await unlinkIfSame(lockPath, claimIno);
       } finally {
-        await unlink(claim).catch((error: unknown) => { if (errorCode(error) !== "ENOENT") throw error; });
+        await unlinkIfSame(claim, claimIno);
       }
     }
     throw new Error("Durable runtime lock keeps changing; try again");
   } finally {
     await unlink(staged).catch((error: unknown) => { if (errorCode(error) !== "ENOENT") throw error; });
   }
+}
+
+/**
+ * Removes `path` when it is still the file with inode `ino`. Narrows, not closes, the window between the check and the
+ * removal: POSIX has no unlink of a given inode.
+ */
+async function unlinkIfSame(path: string, ino: number) {
+  if ((await stat(path).catch(() => undefined))?.ino !== ino) return;
+  await unlink(path).catch((error: unknown) => { if (errorCode(error) !== "ENOENT") throw error; });
 }
 
 /** Acquires `lockPath` with this process's id; the release removes it only while it still names this process. */
