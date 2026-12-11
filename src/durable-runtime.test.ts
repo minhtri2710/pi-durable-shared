@@ -236,6 +236,39 @@ test("a warm refresh replays through the session registry, not the wrapper, and 
   assert.equal(warm[0].usage.cacheRead, 500_000);
 });
 
+test("worker usage that appendUsage rejects is reported by the next flush, and reported usage is not reported again", async (t) => {
+  configureWorkerWarming(() => "off");
+  const { runtime, worker } = await warmWorker(t);
+  await run(worker, "go");
+  await flushDurableUsage(runtime, { appendUsage: () => { throw new Error("session closed"); } }, "test");
+  const appended: any[] = [];
+  const append = { appendUsage: (record: any) => appended.push(record) };
+  await flushDurableUsage(runtime, append, "test");
+  assert.deepEqual(appended.map((record) => [record.kind, record.provider, record.model, record.usage.cacheRead]), [["test", "warm", "warm-model", 500_000]]);
+  await flushDurableUsage(runtime, append, "test");
+  assert.equal(appended.length, 1);
+});
+
+test("flushed usage is not marked billed by the provider, since the durable total cannot tell", async (t) => {
+  configureWorkerWarming(() => "off");
+  const { runtime, registry, worker } = await warmWorker(t);
+  const streamSimple = registry.streamSimple.bind(registry);
+  // The first answer is billed by the provider and the second is a catalog estimate; the harness total keeps the first one's flag.
+  let billed = true;
+  registry.streamSimple = (model, context, options) => {
+    const stream = streamSimple(model, context, options);
+    const result = stream.result.bind(stream);
+    stream.result = async () => { const message = await result(); message.usage.cost.totalFromProvider = billed; billed = false; return message; };
+    return stream;
+  };
+  await run(worker, "go");
+  await run(worker, "again");
+  const appended: any[] = [];
+  await flushDurableUsage(runtime, { appendUsage: (record) => appended.push(record) }, "test");
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].usage.cost.totalFromProvider, undefined);
+});
+
 test("a compaction stops warming its conversation", async (t) => {
   // Decides the summary itself after the warming hook ran, so no summary request reaches the model.
   const summarize = defineExtension({ name: "summarize", hooks: [hook(CompactionTask, { beforeCompact: () => ({ kind: "summary", summary: "short" }) })] }) as Extension<ToolRegistration>;

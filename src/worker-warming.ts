@@ -119,15 +119,19 @@ export function cancelWorkerWarmingForOwner(owner: object) {
   for (const [sessionId, run] of state.runs) if (run.owner === owner) stopWorkerWarming(sessionId);
 }
 
-/** The warm usage of `owner`'s runs since the last call, one row per provider and model. */
-export function takeWorkerWarmUsage(owner: object): { provider: string; model: string; usage: Usage }[] {
+/**
+ * Hands `report` the warm usage of `owner`'s runs since the last call, one row per provider and model; a row is taken
+ * only when `report` returns, so one it throws on is offered again by the next call.
+ */
+export function takeWorkerWarmUsage(owner: object, report: (row: { provider: string; model: string; usage: Usage }) => void) {
   const pending = state.usage.get(owner);
-  if (!pending) return [];
-  state.usage.delete(owner);
-  return [...pending].map(([key, usage]) => {
+  if (!pending) return;
+  for (const [key, usage] of [...pending]) {
     const slash = key.indexOf("/");
-    return { provider: key.slice(0, slash), model: key.slice(slash + 1), usage };
-  });
+    try { report({ provider: key.slice(0, slash), model: key.slice(slash + 1), usage }); } catch { continue; }
+    pending.delete(key);
+  }
+  if (!pending.size && state.usage.get(owner) === pending) state.usage.delete(owner);
 }
 
 function pastDeadline(run: WarmRun) {
@@ -193,6 +197,8 @@ function addUsage(owner: object, key: string, usage: Usage) {
       cacheRead: prev.cost.cacheRead + usage.cost.cacheRead,
       cacheWrite: prev.cost.cacheWrite + usage.cost.cacheWrite,
       total: prev.cost.total + usage.cost.total,
+      // A sum is the billed cost only when every part of it is.
+      ...(prev.cost.totalFromProvider && usage.cost.totalFromProvider ? { totalFromProvider: true } : {}),
     },
   });
 }

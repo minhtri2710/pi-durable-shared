@@ -131,14 +131,16 @@ test("warm usage accumulates once per refresh and is taken once", async (t) => {
   await advance(t, DELAY);
   await advance(t, DELAY);
   assert.equal(source.calls.length, 2);
-  const rows = takeWorkerWarmUsage(owner);
-  assert.equal(rows.length, 1);
+  const take = (from: object) => { const rows: { provider: string; model: string; usage: Usage }[] = []; takeWorkerWarmUsage(from, (row) => rows.push(row)); return rows; };
+  takeWorkerWarmUsage(owner, () => { throw new Error("append failed"); });
+  const rows = take(owner);
+  assert.equal(rows.length, 1, "a row whose report failed is offered again");
   assert.equal(rows[0]!.provider, "p");
   assert.equal(rows[0]!.model, "m");
   assert.equal(rows[0]!.usage.input, 20);
   assert.ok(Math.abs(rows[0]!.usage.cost.total - 0.2) < 1e-9);
-  assert.deepEqual(takeWorkerWarmUsage(owner), []);
-  assert.deepEqual(takeWorkerWarmUsage({}), []);
+  assert.deepEqual(take(owner), []);
+  assert.deepEqual(take({}), []);
 });
 
 test("cancelling an owner aborts its refresh in flight and leaves other owners' runs", async (t) => {

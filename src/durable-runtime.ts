@@ -125,26 +125,25 @@ function diffUsage(latest: Usage, prev: Usage | undefined): Usage | undefined {
       output: costOutput,
       cacheRead: costCacheRead,
       cacheWrite: costCacheWrite,
+      // No `totalFromProvider`: pi-durable's usage sum keeps the first request's flag, so it cannot say whether this delta was billed.
       total: costTotal,
-      ...(latest.cost.totalFromProvider !== undefined ? { totalFromProvider: latest.cost.totalFromProvider } : {}),
     },
   };
 }
 
 /**
  * Forwards any unreported durable worker model usage from `Harness.usage()` to the parent Pi session via
- * `pi.appendUsage()`, using a durable watermark doc so restarts and `/reload` never double-count.
+ * `pi.appendUsage()`, using a durable watermark doc so restarts and `/reload` never double-count. A row is reported inside the
+ * commit that advances its watermark, and the watermark of a row `appendUsage` rejects stays put, so the next flush reports
+ * it again instead of losing it; commits run one at a time, so flushes in parallel never report one delta twice.
  */
 export async function flushDurableUsage(runtime: DurableRuntime, pi: Pick<ExtensionAPI, "appendUsage">, kind: string, note?: string): Promise<void> {
   // Warm usage is in memory only, never in the harness: what a crash loses was never reported, so nothing is counted twice.
-  for (const item of takeWorkerWarmUsage(runtime.models)) {
-    try { pi.appendUsage({ kind: "cache_warm", provider: item.provider, model: item.model, usage: item.usage, note: `${kind} worker cache warming` }); } catch {}
-  }
+  takeWorkerWarmUsage(runtime.models, (item) => pi.appendUsage({ kind: "cache_warm", provider: item.provider, model: item.model, usage: item.usage, note: `${kind} worker cache warming` }));
   let total;
   try { total = await runtime.harness.usage(BACKGROUND_CONTEXT); } catch { return; }
   const entries = Object.entries(total.models);
   if (!entries.length) return;
-  const updates: { provider: string; model: string; usage: Usage }[] = [];
   try {
     await runtime.harness.commit(async (tx) => {
       const doc = await tx.doc(UsageWatermarkDoc);
@@ -154,14 +153,11 @@ export async function flushDurableUsage(runtime: DurableRuntime, pi: Pick<Extens
         if (!delta) continue;
         const slash = key.indexOf("/");
         if (slash < 1) continue;
-        updates.push({ provider: key.slice(0, slash), model: key.slice(slash + 1), usage: delta });
+        try { pi.appendUsage({ kind, provider: key.slice(0, slash), model: key.slice(slash + 1), usage: delta, ...(note ? { note } : {}) }); } catch { continue; }
         doc.reported[key] = structuredClone(latest);
       }
     }, BACKGROUND_CONTEXT);
-  } catch { return; }
-  for (const item of updates) {
-    try { pi.appendUsage({ kind, provider: item.provider, model: item.model, usage: item.usage, ...(note ? { note } : {}) }); } catch {}
-  }
+  } catch {}
 }
 
 function syncModels(target: MutableModels, source: ModelRegistry) {
