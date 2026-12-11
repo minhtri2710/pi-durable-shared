@@ -10,6 +10,13 @@ export const plain = (text: string) => text.split("\n").map(replaceControlCharac
 /** `text` on one line of at most `max` characters, control characters removed. */
 export const preview = (text: string, max = 160) => { const flat = replaceControlCharacters(text.replace(/\s+/g, " ").trim()); return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat; };
 
+/** A duration for a status line: `45s`, `3m12s`, `1h05m`; a negative one is `0s`. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  if (h) return `${h}h${String(m).padStart(2, "0")}m`;
+  return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
 /** This session's claim on the process-wide worker MCP connections and code mode sandbox: `<package>:<session id>`. */
 export const sessionHolder = (pkg: string, ctx: ExtensionContext) => `${pkg}:${ctx.sessionManager.getSessionId()}`;
 

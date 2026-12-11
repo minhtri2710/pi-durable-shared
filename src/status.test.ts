@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "./status.ts";
+import { formatElapsed, plain, preview, sessionHolder, stopStatus, trackStatus, type StatusHolder } from "./status.ts";
 
 const Doc = defineDoc<{ n: number }>({ kind: "status.test", version: 1, scope: "session", initial: () => ({ n: 0 }), checkpointWhen: () => false });
 const view = (extra: object = {}) => ({ doc: Doc, status: "s", widget: "w", render: (value: { n: number }) => ({ status: value.n ? `n=${value.n}` : undefined, lines: value.n ? [`line ${value.n}`] : [] }), ...extra });
@@ -68,4 +68,8 @@ test("text helpers remove control characters, cut a preview to one line, and nam
   assert.equal(preview("a   b\n c", 20), "a b c");
   assert.equal(preview("x".repeat(30), 10), "xxxxxxx...");
   assert.equal(sessionHolder("pi-swarm", { sessionManager: { getSessionId: () => "s1" } } as never), "pi-swarm:s1");
+});
+
+test("formatElapsed gives seconds, minutes with seconds, then hours with minutes", () => {
+  assert.deepEqual([0, 45_999, 192_000, 3_900_000, -5].map(formatElapsed), ["0s", "45s", "3m12s", "1h05m", "0s"]);
 });
