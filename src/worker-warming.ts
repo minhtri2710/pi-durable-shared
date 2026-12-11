@@ -79,8 +79,8 @@ export function armWorkerRequest(sessionId: string) { state.armed.add(sessionId)
 
 /** Starts warming the cache entry `request` writes, replacing the conversation's previous run. */
 export function noteWorkerRequest(sessionId: string, request: WorkerRequest) {
-  stopWorkerWarming(sessionId);
   const armed = state.armed.delete(sessionId);
+  endRun(sessionId);
   if (!armed || mode() === "off" || !isCacheWarmingReplayable(request.model, request.options)) return;
   const ttlMs = getPromptCacheTtlMs(request.model, request.options);
   const delayMs = ttlMs === undefined ? undefined : getCacheWarmingDelayMs(ttlMs);
@@ -90,17 +90,27 @@ export function noteWorkerRequest(sessionId: string, request: WorkerRequest) {
   schedule(sessionId, run);
 }
 
-/** The conversation's worker run settled: warm on with idle economics for at most 30 minutes from its request. */
+/**
+ * The conversation's worker run settled: warm on with idle economics for at most 30 minutes from its request. An arm no
+ * request took (the request failed before it was sent) is dropped, so it never warms a later unarmed request.
+ */
 export function settleWorkerConversation(sessionId: string) {
+  state.armed.delete(sessionId);
   const run = state.runs.get(sessionId);
   if (!run) return;
-  if (mode() !== "idle") { stopWorkerWarming(sessionId); return; }
+  if (mode() !== "idle") { endRun(sessionId); return; }
   run.phase = "idle";
-  if (pastDeadline(run)) stopWorkerWarming(sessionId);
+  if (pastDeadline(run)) endRun(sessionId);
 }
 
-/** Stops warming the conversation and aborts its refresh in flight. */
+/** Stops warming the conversation, aborts its refresh in flight, and drops an arm no request took. */
 export function stopWorkerWarming(sessionId: string) {
+  state.armed.delete(sessionId);
+  endRun(sessionId);
+}
+
+/** Ends the conversation's run; an arm set for its next request stays. */
+function endRun(sessionId: string) {
   const run = state.runs.get(sessionId);
   if (!run) return;
   state.runs.delete(sessionId);
@@ -116,7 +126,7 @@ export function workerWarmingStatus(sessionId: string): { phase: CacheWarmingPha
 
 /** Stops every run a closing runtime (its durable models object) started. */
 export function cancelWorkerWarmingForOwner(owner: object) {
-  for (const [sessionId, run] of state.runs) if (run.owner === owner) stopWorkerWarming(sessionId);
+  for (const [sessionId, run] of state.runs) if (run.owner === owner) endRun(sessionId);
 }
 
 /**

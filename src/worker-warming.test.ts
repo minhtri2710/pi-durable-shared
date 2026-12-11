@@ -143,6 +143,19 @@ test("warm usage accumulates once per refresh and is taken once", async (t) => {
   assert.deepEqual(take({}), []);
 });
 
+test("an arm no request took is dropped by a settle or a stop, so a later unarmed request is not warmed", async (t) => {
+  const { sessionId, owner } = setup(t);
+  const source = fakeSource();
+  armWorkerRequest(sessionId);
+  settleWorkerConversation(sessionId);
+  noteWorkerRequest(sessionId, { model, context: context(200_000), options: { sessionId }, source, owner });
+  armWorkerRequest(sessionId);
+  stopWorkerWarming(sessionId);
+  noteWorkerRequest(sessionId, { model, context: context(200_000), options: { sessionId }, source, owner });
+  await advance(t, DELAY);
+  assert.equal(source.calls.length, 0);
+});
+
 test("cancelling an owner aborts its refresh in flight and leaves other owners' runs", async (t) => {
   const { sessionId, owner } = setup(t);
   const hanging = fakeSource(true), other = fakeSource();
