@@ -72,6 +72,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     let body: string[] = [], bodyOf: string | undefined, loading = false, again = false, confirming: string | undefined;
     // The parked call whose whole command is shown for a y/n, its own scroll, and whether its last line has been on screen.
     let approving: number | undefined, seenEnd = false, commandScroll = 0;
+    const endApproval = () => { approving = undefined; seenEnd = false; commandScroll = 0; };
     const selected = () => rows.find((row) => row.id === selectedId);
     const listTheme = {
       selectedPrefix: (text: string) => theme.fg("accent", text),
@@ -114,6 +115,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     // One load at a time, like the detail: a slow older load cannot land after a newer one.
     let reloading = false, reloadAgain = false;
     const reload = () => {
+      if (closed) return;
       if (reloading) { reloadAgain = true; return; }
       reloading = true;
       void spec.load().then((next) => {
@@ -123,7 +125,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         rows = spec.rows(view);
         rebuild();
         if (confirming && !selected()?.active) confirming = undefined;
-        if (approving !== undefined && selected()?.parked[0]?.taskId !== approving) { approving = undefined; commandScroll = 0; }
+        if (approving !== undefined && selected()?.parked[0]?.taskId !== approving) endApproval();
         loadDetail();
         tui.requestRender();
       }).catch((error) => {
@@ -144,7 +146,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     let viewport = 1, tooSmall = false;
     const act = (label: string, run: () => Promise<string | void>) => {
       note = `${label}...`;
-      void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { reload(); tui.requestRender(); });
+      void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { if (closed) return; reload(); tui.requestRender(); });
     };
     const control: PaneControl = { follow: () => { tail = spec.followTail ?? false; }, top: () => { scroll = 0; }, reloadDetail: loadDetail };
     return {
@@ -206,7 +208,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
           else if (yes && tooSmall) note = "Terminal too small to show the command; enlarge it before allowing.";
           else if (yes && !seenEnd) note = "Read the command to its end before allowing it.";
           else {
-            approving = undefined; commandScroll = 0;
+            endApproval();
             if (yes) act(`Allowed ${spec.host}:${taskId}`, () => spec.decide!(taskId, true));
           }
           tui.requestRender();

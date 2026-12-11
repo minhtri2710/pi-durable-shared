@@ -169,3 +169,14 @@ test("on a terminal too short for any command row, y does not allow what was nev
     assert.deepEqual(roomy.calls.decided, [[4, true]]);
   });
 });
+
+test("a decision that finishes after the pane closed does not load the closed pane's list again", async () => {
+  let loads = 0, finish: (value: string) => void = () => {};
+  const rows = [item("a", { parked: [{ taskId: 7, command: "git push" }] })];
+  const h = harness(rows, { load: async () => { loads++; return rows; }, decide: () => new Promise<string>((resolve) => { finish = resolve; }) });
+  await h.run(async (pane) => { pane.handleInput("d"); });
+  const before = loads;
+  finish("delivered"); await tick(); await tick();
+  assert.equal(loads, before);
+});
+
