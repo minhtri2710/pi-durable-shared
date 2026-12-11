@@ -291,6 +291,13 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
   }
 }
 
+/** Shuts a link: a reconnect in flight is awaited first, so it sees `shutdown` and closes the client it made instead of leaving it running. */
+async function closeLink(link: Link) {
+  link.shutdown = true;
+  await link.reconnecting?.catch(() => {});
+  await link.client.close().catch(() => {});
+}
+
 /** Connects the selected servers; those `previous` holds connected with unchanged config are kept, and removed or changed ones close. */
 async function open(previous?: Connected): Promise<Connected> {
   const errors: string[] = [];
@@ -298,7 +305,7 @@ async function open(previous?: Connected): Promise<Connected> {
   try { servers = selectedServers(errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
   const byName = new Map(servers.map((server) => [server.name, server]));
   const kept = (previous?.served ?? []).filter((item) => byName.get(item.name)?.fingerprint === item.fingerprint);
-  for (const item of previous?.served ?? []) if (!kept.includes(item)) { item.link.shutdown = true; void item.link.client.close().catch(() => {}); }
+  for (const item of previous?.served ?? []) if (!kept.includes(item)) void closeLink(item.link);
   // Connected in parallel, named one by one in name order after: the same servers give the same tool names after a restart.
   const fresh = await Promise.all(servers.filter((server) => !kept.some((item) => item.name === server.name)).map(async (server) => {
     try { return { server, ...(await connect(server)) }; } catch (error) { errors.push(`${server.name}: ${error instanceof Error ? error.message : String(error)}`); return undefined; }
@@ -313,6 +320,8 @@ async function open(previous?: Connected): Promise<Connected> {
     const usable = async () => {
       if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
       if (!link.dead) return link.client;
+      // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
+      if (!link.reconnecting) void link.client.close().catch(() => {});
       link.reconnecting ??= connect(server).then(({ client: fresh }) => {
         // Closed while connecting: the new client is closed too, not left running for no one.
         if (link.shutdown) { void fresh.close().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
@@ -408,8 +417,7 @@ export function invalidateWorkerMcp() {
 export async function closeWorkerMcp() {
   const current = shared.connecting;
   shared.connecting = undefined; shared.settled = undefined; shared.readOnly = undefined; shared.stale = false;
-  // A reconnect in flight is awaited: it sees shutdown and closes the client it made, so none is left running.
-  if (current) await Promise.all((await current.catch(() => undefined))?.links.map(async (link) => { link.shutdown = true; await link.reconnecting?.catch(() => {}); await link.client.close().catch(() => {}); }) ?? []);
+  if (current) await Promise.all((await current.catch(() => undefined))?.links.map(closeLink) ?? []);
 }
 /** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. */
 export function holdWorkerMcp(holder: string) { (shared.holders ??= new Set()).add(holder); }

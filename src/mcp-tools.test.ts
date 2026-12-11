@@ -480,3 +480,37 @@ test("a disabled worker creates no sandbox, and removes the code mode extension 
   assert.deepEqual(codemodeAgent(undefined), { tools: [], agent: { extensions: { remove: [extension] } } });
   await closeWorkerCodemode();
 });
+
+test("a client whose session expired is closed when its replacement connects, not left open beside it", async () => {
+  const { createServer } = await import("node:http");
+  const deleted: string[] = [];
+  let sessions = 0, expired = "";
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      const session = request.headers["mcp-session-id"] as string | undefined;
+      if (request.method === "DELETE") { deleted.push(session ?? ""); response.writeHead(200).end(); return; }
+      if (request.method !== "POST") { response.writeHead(405).end(); return; }
+      if (session && session === expired) { response.writeHead(404).end(); return; }
+      const message = JSON.parse(body);
+      if (message.id === undefined) { response.writeHead(202).end(); return; }
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (message.method === "initialize") headers["mcp-session-id"] = `s${++sessions}`;
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "http", version: "1" } }
+        : message.method === "tools/list" ? { tools: [{ name: "ping", inputSchema: { type: "object", properties: {} } }] }
+        : { content: [{ type: "text", text: `pong ${session}` }] };
+      response.writeHead(200, headers).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  write("mcp.json", { mcpServers: { session: { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`, headers: { Authorization: "Bearer test" } } } });
+  try {
+    const ping = (await workerMcp()).tools[0] as any;
+    assert.deepEqual((await ping.execute({}, {}, {})).output, [{ type: "text", text: "pong s1" }]);
+    expired = "s1";
+    assert.deepEqual((await ping.execute({}, {}, {})).output, [{ type: "text", text: "pong s2" }], "the expired session is replaced by a new one");
+    for (let wait = 0; !deleted.includes("s1") && wait < 50; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(deleted, ["s1"], "the replaced client ended its session; the live one stays open");
+  } finally { await closeWorkerMcp(); await new Promise((resolve) => server.close(resolve)); }
+});
