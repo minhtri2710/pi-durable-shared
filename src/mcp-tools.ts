@@ -170,8 +170,9 @@ export const expand = (text: string) => {
 };
 const expandAll = (record?: Record<string, string>) => record && Object.fromEntries(Object.entries(record).map(([key, value]) => [key, expand(value)]));
 
-async function saveToTempFile(data: string | Uint8Array, extension: string): Promise<string> {
-  const safeExt = extension.startsWith(".") ? extension : `.${extension}`;
+/** Saves MCP output under the temp dir; an extension other than letters and digits becomes `.bin`, so it never names another directory. */
+export async function saveToTempFile(data: string | Uint8Array, extension: string): Promise<string> {
+  const safeExt = /^\.?[A-Za-z0-9]{1,16}$/.test(extension) ? `.${extension.replace(/^\./, "")}` : ".bin";
   const file = join(tmpdir(), `${MCP_TEMP_PREFIX}${randomUUID()}${safeExt}`);
   await writeFile(file, data, { flag: "wx", mode: 0o600 });
   return file;

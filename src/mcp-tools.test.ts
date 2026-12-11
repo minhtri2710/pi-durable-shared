@@ -514,3 +514,14 @@ test("a client whose session expired is closed when its replacement connects, no
     assert.deepEqual(deleted, ["s1"], "the replaced client ended its session; the live one stays open");
   } finally { await closeWorkerMcp(); await new Promise((resolve) => server.close(resolve)); }
 });
+
+test("MCP output saved to a temp file keeps a plain extension, and one naming a path becomes .bin inside the temp dir", async () => {
+  const { saveToTempFile } = await import("./mcp-tools.ts");
+  const { dirname, extname } = await import("node:path");
+  const saved = await Promise.all(["txt", ".png", "../../escape", "/../x.sh", ".tar.gz", ""].map((extension) => saveToTempFile("data", extension)));
+  try {
+    assert.deepEqual(saved.map((file) => extname(file)), [".txt", ".png", ".bin", ".bin", ".bin", ".bin"]);
+    for (const file of saved) assert.equal(dirname(file), tmpdir());
+  } finally { for (const file of saved) rmSync(file, { force: true }); }
+});
+
