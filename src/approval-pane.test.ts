@@ -131,6 +131,16 @@ test("x then y stops the selected row, any other key does not, and a row that ca
   });
 });
 
+test("the detail refreshes on the timer for a row the host marks live, even one that cannot be stopped, and not for a settled one", async () => {
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 40));
+  const live = harness([item("a", { active: false })], { detail: { name: "detail", intervalMs: 5, wanted: () => true, refresh: () => true, load: async (id) => { live.calls.details.push(id); return [id]; } } });
+  await live.run(async () => { await wait(); });
+  assert.ok(live.calls.details.length > 1, "a live row's detail is loaded again");
+  const settled = harness([item("a", { active: false })], { detail: { name: "detail", intervalMs: 5, wanted: () => true, load: async (id) => { settled.calls.details.push(id); return [id]; } } });
+  await settled.run(async () => { await wait(); });
+  assert.deepEqual(settled.calls.details, ["a"], "without refresh, an inactive row loads once");
+});
+
 test("without decide the pane shows no parked command and a and d do nothing", async () => {
   const h = harness([item("a", { parked: [{ taskId: 7, command: "git push" }] })], { decide: undefined });
   await h.run(async (pane) => {

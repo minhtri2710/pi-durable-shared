@@ -34,7 +34,7 @@ export type PaneSpec<V, R extends PaneRow> = {
   /** Absent without pi-guards: the pane then only shows parked calls. */
   decide?(taskId: number, allow: boolean): Promise<string>;
   /** The selected row's detail (a transcript, a report). It reads transcripts and git, so the pane asks for one row at a time. */
-  detail: { name: string; intervalMs: number; wanted(): boolean; load(id: string): Promise<string[]> };
+  detail: { name: string; intervalMs: number; wanted(): boolean; load(id: string): Promise<string[]>; /** Whether the row's detail still changes, so the timer reloads it; `row.active` when absent. */ refresh?(row: R): boolean };
   /** x, then y: stops a worker or cancels a workflow. */
   stop: { label: string; confirm(row: R): string; acting(row: R): string; run(id: string): Promise<void> };
   title(view: V, rows: readonly R[], waiting: number): string;
@@ -139,7 +139,10 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     };
     const unsubscribe = spec.subscribe(reload);
     // A transcript changes without a commit, so the detail also refreshes on this timer.
-    const timer = setInterval(() => { if (!closed && spec.detail.wanted() && selected()?.active && approving === undefined) loadDetail(); }, spec.detail.intervalMs);
+    const timer = setInterval(() => {
+      const row = selected();
+      if (!closed && spec.detail.wanted() && row && (spec.detail.refresh?.(row) ?? row.active) && approving === undefined) loadDetail();
+    }, spec.detail.intervalMs);
     rebuild();
     loadDetail();
     // The rows the body is shown in, as the last render had them: a page is that many rows, no more.
