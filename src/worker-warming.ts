@@ -138,6 +138,7 @@ export function takeWorkerWarmUsage(owner: object, report: (row: { provider: str
   if (!pending) return;
   for (const [key, usage] of [...pending]) {
     const slash = key.indexOf("/");
+    if (slash < 1) { pending.delete(key); continue; }
     try { report({ provider: key.slice(0, slash), model: key.slice(slash + 1), usage }); } catch { continue; }
     pending.delete(key);
   }

@@ -143,6 +143,25 @@ test("warm usage accumulates once per refresh and is taken once", async (t) => {
   assert.deepEqual(take({}), []);
 });
 
+test("warm usage under a key without a provider is dropped, not reported as a broken provider/model", async (t) => {
+  const { sessionId, owner } = setup(t);
+  const source = fakeSource();
+  const streamSimple = source.streamSimple;
+  source.streamSimple = (...args) => {
+    const stream = streamSimple(...args), result = stream.result.bind(stream);
+    stream.result = async () => ({ ...(await result()), provider: "" });
+    return stream;
+  };
+  armWorkerRequest(sessionId);
+  noteWorkerRequest(sessionId, { model, context: context(200_000), options: { sessionId }, source, owner });
+  await advance(t, DELAY);
+  assert.equal(source.calls.length, 1);
+  const rows: unknown[] = [];
+  takeWorkerWarmUsage(owner, (row) => rows.push(row));
+  assert.deepEqual(rows, []);
+  takeWorkerWarmUsage(owner, () => assert.fail("the malformed key was deleted"));
+});
+
 test("an arm no request took is dropped by a settle or a stop, so a later unarmed request is not warmed", async (t) => {
   const { sessionId, owner } = setup(t);
   const source = fakeSource();
