@@ -36,7 +36,7 @@ const CONNECT_MS = 20_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 type Exposure = (typeof EXPOSURES)[number];
-// Pi-wire-compat, not legacy: Pi 1.9.0's core/mcp-servers.js (MCP_EXPOSURE_ALIASES) still accepts "codemode-deferred" in mcp.json, so a file Pi loads must load here. Remove with Pi's alias.
+// Pi-wire-compat, not legacy: Pi 1.10.0's core/mcp-servers.js (MCP_EXPOSURE_ALIASES) still accepts "codemode-deferred" in mcp.json, so a file Pi loads must load here. Remove with Pi's alias.
 const EXPOSURE_ALIASES: Record<string, string> = { "codemode-deferred": "codemode" };
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
