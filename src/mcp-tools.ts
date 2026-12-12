@@ -322,8 +322,7 @@ async function open(previous?: Connected): Promise<Connected> {
       if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
       if (!link.dead) return link.client;
       // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
-      if (!link.reconnecting) void link.client.close().catch(() => {});
-      link.reconnecting ??= connect(server).then(({ client: fresh }) => {
+      link.reconnecting ??= link.client.close().catch(() => {}).then(() => connect(server)).then(({ client: fresh }) => {
         // Closed while connecting: the new client is closed too, not left running for no one.
         if (link.shutdown) { void fresh.close().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
         link.client = fresh; link.dead = false; watch(fresh); return fresh;
