@@ -6,5 +6,5 @@ test("a CIMD callback URL is accepted only on loopback with path /callback, and 
   assert.equal(checkMetadataDocumentCallback(undefined), undefined);
   assert.equal(checkMetadataDocumentCallback("http://localhost:8080/callback"), undefined);
   assert.equal(checkMetadataDocumentCallback("http://127.0.0.1/callback"), undefined);
-  for (const url of ["http://[::1]/callback", "http://localhost/elsewhere", "not a url", "http://"]) assert.match(checkMetadataDocumentCallback(url) ?? "", /requires oauth\.callbackUrl/, url);
+  for (const url of ["http://[::1]/callback", "http://localhost/elsewhere", "not a url", "http://", "https://localhost/callback", "http://example.com/callback", "http://localhost.example.com/callback", "http://localhost/callback?x=1", "http://localhost/callback#frag", "http://127.0.0.2/callback"]) assert.match(checkMetadataDocumentCallback(url) ?? "", /requires oauth\.callbackUrl/, url);
 });
