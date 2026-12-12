@@ -55,6 +55,28 @@ test("mcp__server__* takes only that server's tools: a server whose name continu
   } finally { await closeWorkerMcp(); }
 });
 
+test("a tool name that falls under another server's namespace is hashed, whichever server connects first", async () => {
+  const server = (env: Record<string, string>) => ({ command: process.execPath, args: [fixture], env });
+  for (const [first, second] of [["0", "400"], ["400", "0"]]) {
+    configure({ a: server({ FIXTURE_TOOL: "b__echo", FIXTURE_DELAY_MS: first! }), a__b: server({ FIXTURE_DELAY_MS: second! }) });
+    try {
+      const [own, other] = [await selectWorkerTools(["mcp__a__*"]), await selectWorkerTools(["mcp__a__b__*"])];
+      assert.deepEqual(other.map((tool) => tool.name), ["mcp__a__b__echo"]);
+      assert.match(own[0]!.name, /^mcp__a__b__echo_[0-9a-f]{8}$/);
+    } finally { await closeWorkerMcp(); }
+  }
+});
+
+test("built-in names are selected without waiting for a server still connecting", async () => {
+  configure({ slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "1500" } } });
+  try {
+    const started = Date.now();
+    assert.deepEqual((await selectWorkerTools(["read"])).map((tool) => tool.name), ["read"]);
+    assert.ok(Date.now() - started < 1500);
+    assert.deepEqual((await selectWorkerTools(["mcp__slow__echo"])).map((tool) => tool.name), ["mcp__slow__echo"], "an MCP name waits for its server");
+  } finally { await closeWorkerMcp(); }
+});
+
 test("offeredWorkerTool is true only while a registered worker extension offers the tool", () => {
   assert.equal(offeredWorkerTool("skill_search"), false);
   const unregister = registerWorkerExtension({ name: "workers.ext.fake-skills", tools: [{ name: "skill_search" }] } as never);

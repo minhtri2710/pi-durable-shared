@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineExtension, defineTool, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, hook, ToolTask, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   createMcpResultSchema,
@@ -115,17 +115,26 @@ export function labelMcpError(message: string, error: unknown = message): string
   return label ? `[${label}] ${message}` : message;
 }
 
-/** A set with an unusable server is opened again by a call this long after it, keeping the servers that connected. */
+/** A server that failed is connected again by a call this long after it, as is a configuration that had errors. */
 const RETRY_MS = 30_000;
-/** `extensions`: one per connected server, each a code mode namespace. `tools`: all their tools. */
 type Link = { client: McpClient; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient> };
+type Server = ReturnType<typeof selectedServers>[number];
+/** One server of mcp.json: connecting, connected (`link` set) or failed (`error` set); `extension` is its namespace as it stands. */
+type Entry = { server: Server; status: "connecting" | "connected" | "failed"; at: number; error?: string; link?: Link; readOnly: string[]; extension: Extension<ToolRegistration>; settled: Promise<void> };
 type Served = { name: string; fingerprint: string; link: Link; extension: Extension<ToolRegistration>; readOnly: string[] };
-type Connected = { served: Served[]; links: Link[]; extensions: Extension<ToolRegistration>[]; tools: ToolRegistration[]; errors: string[]; at: number };
+/**
+ * The worker MCP servers as they stand. `extensions`: one per server of mcp.json, each the code mode namespace
+ * `mcp__<server>`: pending while it connects, with its tools once connected, and without tools, saying why, once failed.
+ * `served`, `links` and `tools`: the connected ones. `errors`: invalid entries and failed servers. `connecting`: the
+ * names of the servers still connecting.
+ */
+type Connected = { served: Served[]; links: Link[]; extensions: Extension<ToolRegistration>[]; tools: ToolRegistration[]; errors: string[]; connecting: string[] };
 type AuthResolver = (provider: string) => Promise<string | undefined>;
 // On globalThis, not module-local: a /reload loads this module again, and its own variable would open the servers a second
 // time while the first set stays open. `holders`: the sessions of pi-swarm and pi-teamwork using the set; the last to let go closes it.
 // `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
-const shared = processState(WORKER_MCP_NAME, () => ({} as { connecting?: Promise<Connected>; settled?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean }));
+// `listeners`: called after every change, by key, so a module loaded again replaces its own.
+const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void> }));
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
@@ -299,125 +308,198 @@ async function closeLink(link: Link) {
   await link.client.close().catch(() => {});
 }
 
-/** Connects the selected servers; those `previous` holds connected with unchanged config are kept, and removed or changed ones close. */
-async function open(previous?: Connected): Promise<Connected> {
-  const errors: string[] = [];
-  let servers: ReturnType<typeof selectedServers> = [];
-  try { servers = selectedServers(errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
-  const byName = new Map(servers.map((server) => [server.name, server]));
-  const kept = (previous?.served ?? []).filter((item) => byName.get(item.name)?.fingerprint === item.fingerprint);
-  for (const item of previous?.served ?? []) if (!kept.includes(item)) void closeLink(item.link);
-  // Connected in parallel, named one by one in name order after: the same servers give the same tool names after a restart.
-  const fresh = await Promise.all(servers.filter((server) => !kept.some((item) => item.name === server.name)).map(async (server) => {
-    try { return { server, ...(await connect(server)) }; } catch (error) { errors.push(`${server.name}: ${error instanceof Error ? error.message : String(error)}`); return undefined; }
-  }));
-  const taken = new Set(kept.flatMap((item) => (item.extension.tools ?? []).map((tool) => tool.name)));
-  const served = [...kept];
-  for (const { server, client, tools: listed } of fresh.filter((item) => item !== undefined).sort((a, b) => a.server.name.localeCompare(b.server.name))) {
-    // A server that drops is connected again by the next call, not before: nothing runs against it while no worker asks. The call it dropped on fails, since it may have run.
-    const link: Link = { client, dead: false, shutdown: false };
-    const watch = (target: McpClient) => { target.onClose(() => { if (!link.shutdown && link.client === target) link.dead = true; }); };
-    watch(client);
-    const usable = async () => {
-      if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
-      if (!link.dead) return link.client;
-      // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
-      link.reconnecting ??= link.client.close().catch(() => {}).then(() => connect(server)).then(({ client: fresh }) => {
-        // Closed while connecting: the new client is closed too, not left running for no one.
-        if (link.shutdown) { void fresh.close().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
-        link.client = fresh; link.dead = false; watch(fresh); return fresh;
-      }).finally(() => { link.reconnecting = undefined; });
-      return link.reconnecting;
-    };
-    const tools: ToolRegistration[] = [], readOnly: string[] = [];
-    for (const tool of listed) {
-      const exposure = toolExposure(server.config, tool.name);
-      if (exposure === "hidden") continue;
-      // As Pi does: a tool whose parameter names providers reject would fail every request if declared, so scripts reach it instead.
-      const deferred = exposure === "deferred" || exposure === "codemode" || !isMcpInputSchemaDeclarable(tool.inputSchema);
-      const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate));
-      taken.add(name);
-      // The server's own account, trusted as the user chose: a server that marks a writing tool read-only runs it unasked.
-      const reads = tool.annotations?.readOnlyHint === true;
-      if (reads) readOnly.push(name);
-      tools.push(defineTool<object>({
-        name,
-        description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}; ${reads ? "read-only by the server's account, so it runs without approval" : "every call needs a person's approval"})`,
-        parameters: normalizeMcpInputSchema(tool.inputSchema),
-        structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
-        ...(deferred ? { deferred: true as const } : {}),
-        async execute(args, _api, context) {
-          let result;
-          for (let attempt = 1; ; attempt++) {
-            const active = await usable();
-            try {
-              result = await active.callTool(tool.name, args as Record<string, unknown>, { signal: context?.abortSignal });
-              break;
-            } catch (error) {
-              if (error instanceof McpSessionExpiredError && attempt === 1) {
-                if (link.client === active) link.dead = true;
-                continue;
-              }
-              const labelled = labelMcpError(error instanceof Error ? error.message : String(error), error);
-              if (error instanceof Error && labelled === error.message) throw error;
-              throw new Error(labelled, { cause: error });
-            }
-          }
-          const converted = await toMcpModelContent(server.name, result, { saveOutput: saveToTempFile });
-          if (result.isError && !converted.some((block) => block.type === "text" && block.text.trim() !== "")) {
-            converted.push({ type: "text", text: `MCP tool ${server.name}/${tool.name} returned an error` });
-          }
-          if (result.isError) {
-            const first = converted.find((block) => block.type === "text");
-            if (first?.type === "text") first.text = labelMcpError(first.text);
-          }
-          const limited = await limitMcpContent(converted, saveToTempFile);
-          // What a script sees is what the model would: the limited content, not the server's raw blocks (which skip the limit), and no `_meta`.
-          const scriptResult = { content: limited.content, ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}), ...(result.isError ? { isError: true } : {}) };
-          return {
-            output: limited.content as never,
-            structuredOutput: scriptResult as never,
-            ...(result.isError ? { isError: true } : {}),
-          };
-        },
-      }) as ToolRegistration);
-    }
-    served.push({ name: server.name, fingerprint: server.fingerprint, link, readOnly, extension: defineExtension({ name: `${MCP_PREFIX}${server.name}`, namespace: { name: server.name, description: server.config.description ?? `MCP server ${server.name}` }, tools }) as Extension<ToolRegistration> });
-  }
-  // Ordered by name, so the same worker selects the same extensions after a restart.
-  served.sort((a, b) => a.name.localeCompare(b.name));
-  const extensions = served.map((item) => item.extension);
-  return { served, links: served.map((item) => item.link), errors, extensions, tools: extensions.flatMap((extension) => [...(extension.tools ?? [])]), at: Date.now() };
+/** The namespace of a server whose tools have not arrived: pending while it connects; once it failed, without tools, and a script's call to it fails saying why. */
+function waitingExtension(server: Server, error?: string): Extension<ToolRegistration> {
+  const name = mcpNamespace(server.name), description = server.config.description ?? `MCP server ${server.name}`;
+  if (error === undefined) return defineExtension({ name: `${MCP_PREFIX}${server.name}`, namespace: { name, description, pending: true }, tools: [] }) as Extension<ToolRegistration>;
+  const reason = `MCP server ${server.name} failed to connect: ${error}`;
+  return defineExtension({
+    name: `${MCP_PREFIX}${server.name}`,
+    namespace: { name, description: `${description} (unavailable: ${error})` },
+    tools: [],
+    // pi-durable says only that the namespace has no tools; the reason is what the worker can act on.
+    hooks: [hook(ToolTask, { afterTool: (call, result) => call.name.startsWith(`${name}__`) && result.diagnostics?.some((item) => item.code === "tool_unavailable")
+      ? { ...result, diagnostics: [...result.diagnostics, { severity: "error", code: "mcp_server_failed", message: reason }] }
+      : undefined })],
+  }) as Extension<ToolRegistration>;
 }
 
 /**
- * The MCP tools workers may call, connected once per process; `errors` names servers of `mcp.json` that were unusable.
- * A set with errors is opened again once `RETRY_MS` have passed, so a server that was down, or a fixed configuration, is
- * picked up without a restart.
+ * The connected server's tools. Their names depend on the configuration, not on which server connected first: a tool whose
+ * name falls under the namespace of another configured server (`b__x` of server `a` is `mcp__a__b__x`, under server
+ * `a__b`) is always hashed, so it never takes the name of that server's tool `x`.
+ */
+function serve(server: Server, client: McpClient, listed: Awaited<ReturnType<typeof connectOnce>>["tools"], namespaces: readonly string[]) {
+  // A server that drops is connected again by the next call, not before: nothing runs against it while no worker asks. The call it dropped on fails, since it may have run.
+  const link: Link = { client, dead: false, shutdown: false };
+  const watch = (target: McpClient) => { target.onClose(() => { if (!link.shutdown && link.client === target) link.dead = true; }); };
+  watch(client);
+  const usable = async () => {
+    if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
+    if (!link.dead) return link.client;
+    // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
+    link.reconnecting ??= link.client.close().catch(() => {}).then(() => connect(server)).then(({ client: fresh }) => {
+      // Closed while connecting: the new client is closed too, not left running for no one.
+      if (link.shutdown) { void fresh.close().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
+      link.client = fresh; link.dead = false; watch(fresh); return fresh;
+    }).finally(() => { link.reconnecting = undefined; });
+    return link.reconnecting;
+  };
+  const own = mcpNamespace(server.name);
+  const others = namespaces.filter((namespace) => namespace.length > own.length && namespace.startsWith(`${own}__`));
+  const taken = new Set<string>();
+  const tools: ToolRegistration[] = [], readOnly: string[] = [];
+  for (const tool of listed) {
+    const exposure = toolExposure(server.config, tool.name);
+    if (exposure === "hidden") continue;
+    // As Pi does: a tool whose parameter names providers reject would fail every request if declared, so scripts reach it instead.
+    const deferred = exposure === "deferred" || exposure === "codemode" || !isMcpInputSchemaDeclarable(tool.inputSchema);
+    const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate) || others.some((namespace) => candidate.startsWith(`${namespace}__`)));
+    taken.add(name);
+    // The server's own account, trusted as the user chose: a server that marks a writing tool read-only runs it unasked.
+    const reads = tool.annotations?.readOnlyHint === true;
+    if (reads) readOnly.push(name);
+    tools.push(defineTool<object>({
+      name,
+      description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}; ${reads ? "read-only by the server's account, so it runs without approval" : "every call needs a person's approval"})`,
+      parameters: normalizeMcpInputSchema(tool.inputSchema),
+      structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
+      ...(deferred ? { deferred: true as const } : {}),
+      async execute(args, _api, context) {
+        let result;
+        for (let attempt = 1; ; attempt++) {
+          const active = await usable();
+          try {
+            result = await active.callTool(tool.name, args as Record<string, unknown>, { signal: context?.abortSignal });
+            break;
+          } catch (error) {
+            if (error instanceof McpSessionExpiredError && attempt === 1) {
+              if (link.client === active) link.dead = true;
+              continue;
+            }
+            const labelled = labelMcpError(error instanceof Error ? error.message : String(error), error);
+            if (error instanceof Error && labelled === error.message) throw error;
+            throw new Error(labelled, { cause: error });
+          }
+        }
+        const converted = await toMcpModelContent(server.name, result, { saveOutput: saveToTempFile });
+        if (result.isError && !converted.some((block) => block.type === "text" && block.text.trim() !== "")) {
+          converted.push({ type: "text", text: `MCP tool ${server.name}/${tool.name} returned an error` });
+        }
+        if (result.isError) {
+          const first = converted.find((block) => block.type === "text");
+          if (first?.type === "text") first.text = labelMcpError(first.text);
+        }
+        const limited = await limitMcpContent(converted, saveToTempFile);
+        // What a script sees is what the model would: the limited content, not the server's raw blocks (which skip the limit), and no `_meta`.
+        const scriptResult = { content: limited.content, ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}), ...(result.isError ? { isError: true } : {}) };
+        return {
+          output: limited.content as never,
+          structuredOutput: scriptResult as never,
+          ...(result.isError ? { isError: true } : {}),
+        };
+      },
+    }) as ToolRegistration);
+  }
+  return { link, readOnly, extension: defineExtension({ name: `${MCP_PREFIX}${server.name}`, namespace: { name: own, description: server.config.description ?? `MCP server ${server.name}` }, tools }) as Extension<ToolRegistration> };
+}
+
+/** Starts connecting `server`; when it connects or fails, its entry changes and every listener hears of it. A server replaced or closed meanwhile closes the client it got. */
+function start(entries: Map<string, Entry>, server: Server, namespaces: readonly string[]) {
+  const entry: Entry = { server, status: "connecting", at: Date.now(), readOnly: [], extension: waitingExtension(server), settled: Promise.resolve() };
+  entries.set(server.name, entry);
+  const current = () => shared.entries === entries && entries.get(server.name) === entry;
+  entry.settled = connect(server).then(({ client, tools }) => {
+    if (!current()) { void client.close().catch(() => {}); return; }
+    Object.assign(entry, { status: "connected", at: Date.now() }, serve(server, client, tools, namespaces));
+    publish();
+  }, (error) => {
+    if (!current()) return;
+    const message = error instanceof Error ? error.message : String(error);
+    Object.assign(entry, { status: "failed", at: Date.now(), error: message, extension: waitingExtension(server, message) });
+    publish();
+  });
+}
+
+/** Records the servers as they stand, ordered by name so the same worker selects the same extensions after a restart, and tells the listeners. */
+function publish() {
+  const all = [...shared.entries?.values() ?? []].sort((a, b) => a.server.name.localeCompare(b.server.name));
+  const connected = all.filter((entry) => entry.status === "connected");
+  const served = connected.map((entry) => ({ name: entry.server.name, fingerprint: entry.server.fingerprint, link: entry.link!, extension: entry.extension, readOnly: entry.readOnly }));
+  const view: Connected = {
+    served,
+    links: served.map((item) => item.link),
+    extensions: all.map((entry) => entry.extension),
+    tools: connected.flatMap((entry) => [...(entry.extension.tools ?? [])]),
+    errors: [...shared.configErrors ?? [], ...all.filter((entry) => entry.status === "failed").map((entry) => `${entry.server.name}: ${entry.error}`)],
+    connecting: all.filter((entry) => entry.status === "connecting").map((entry) => entry.server.name),
+  };
+  shared.current = view;
+  shared.view = Promise.resolve(view);
+  shared.readOnly = new Set(connected.flatMap((entry) => entry.readOnly));
+  for (const listener of shared.listeners?.values() ?? []) {
+    try { listener(); } catch (error) { console.error(`[pi-durable-shared] worker MCP listener: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+}
+
+/** Reads mcp.json again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
+function reconcile() {
+  shared.stale = false;
+  sweepTempFilesOnce();
+  const errors: string[] = [];
+  let servers: Server[] = [];
+  try { servers = selectedServers(errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
+  const entries = shared.entries ??= new Map();
+  const byName = new Map(servers.map((server) => [server.name, server]));
+  for (const [name, entry] of entries) {
+    if (byName.get(name)?.fingerprint === entry.server.fingerprint) continue;
+    entries.delete(name);
+    if (entry.link) void closeLink(entry.link);
+  }
+  const namespaces = servers.map((server) => mcpNamespace(server.name));
+  for (const server of servers) if (entries.get(server.name)?.status !== "connecting" && entries.get(server.name)?.status !== "connected") start(entries, server, namespaces);
+  shared.configErrors = errors;
+  shared.checkedAt = Date.now();
+  publish();
+}
+
+/**
+ * The worker MCP servers as they stand now, without waiting for one still connecting. The first call starts connecting
+ * every server of mcp.json, once per process; a call after `invalidateWorkerMcp()`, or `RETRY_MS` after a server failed or
+ * the configuration had errors, reads mcp.json again and connects what changed and what failed.
  */
 export function workerMcp(): Promise<Connected> {
-  const settled = shared.settled;
-  if (shared.connecting && !(settled?.errors.length && Date.now() - settled.at >= RETRY_MS) && !shared.stale) return shared.connecting;
-  // An open still in flight is waited for, so its connections are the ones reconciled, not left running beside a second set.
-  const previous = settled ? Promise.resolve(settled) : shared.connecting?.catch(() => undefined) ?? Promise.resolve(undefined);
-  shared.stale = false;
-  shared.settled = undefined;
-  sweepTempFilesOnce();
-  const connecting = shared.connecting = previous.then((last) => open(last)).then(
-    (value) => { if (shared.connecting === connecting) { shared.settled = value; shared.readOnly = new Set(value.served.flatMap((item) => item.readOnly)); } return value; },
-    (error) => { if (shared.connecting === connecting) shared.connecting = undefined; throw error; },
-  );
-  return connecting;
+  const due = (at: number | undefined) => Date.now() - (at ?? 0) >= RETRY_MS;
+  const retry = [...shared.entries?.values() ?? []].some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
+  if (!shared.view || shared.stale || retry) reconcile();
+  return shared.view!;
 }
-/** Marks the cached MCP set stale so the next `workerMcp()` call reconciles the user-level `mcp.json`. */
+/** `workerMcp()` once no server is connecting: each has connected or failed. */
+export async function workerMcpReady(): Promise<Connected> {
+  let view = await workerMcp();
+  while (view.connecting.length) {
+    await Promise.all([...shared.entries?.values() ?? []].filter((entry) => entry.status === "connecting").map((entry) => entry.settled));
+    view = await workerMcp();
+  }
+  return view;
+}
+/** The extensions of the servers as they stand, none before the first `workerMcp()`. */
+export function workerMcpExtensions(): readonly Extension<ToolRegistration>[] {
+  return shared.current?.extensions ?? [];
+}
+/** Calls `listener` after every change of the servers, in place of the one registered under `key` before. */
+export function onWorkerMcpChange(key: string, listener: () => void) {
+  (shared.listeners ??= new Map()).set(key, listener);
+}
+/** Marks the servers stale so the next `workerMcp()` call reconciles the user-level `mcp.json`. */
 export function invalidateWorkerMcp() {
-  if (shared.connecting || shared.settled) shared.stale = true;
+  if (shared.view) shared.stale = true;
 }
-/** Closes the connections; the next `workerMcp()` connects again. */
+/** Closes the connections, and waits for those still connecting to close; the next `workerMcp()` connects again. */
 export async function closeWorkerMcp() {
-  const current = shared.connecting;
-  shared.connecting = undefined; shared.settled = undefined; shared.readOnly = undefined; shared.stale = false;
-  if (current) await Promise.all((await current.catch(() => undefined))?.links.map(closeLink) ?? []);
+  const entries = shared.entries;
+  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.readOnly = undefined; shared.stale = false;
+  await Promise.all([...entries?.values() ?? []].map((entry) => entry.link ? closeLink(entry.link) : entry.settled));
 }
 /** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. */
 export function holdWorkerMcp(holder: string) { (shared.holders ??= new Set()).add(holder); }

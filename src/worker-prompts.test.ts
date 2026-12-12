@@ -115,6 +115,15 @@ test("a worker's agent installs the connected MCP servers and registered extensi
   } finally { unregister(); await closeWorkerMcp(); }
 });
 
+test("a worker without code mode or chosen tools waits for a connecting server, so its tools are declared", async () => {
+  configure({ slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "300" } } });
+  try {
+    const registry = createRegistry();
+    await workerAgentOptions({ registry }, { ...base, codemode: { enabled: false, only: false } });
+    assert.deepEqual(registry.snapshot().extension("workers.mcp.slow")?.tools?.map((tool) => tool.name), ["mcp__slow__echo"]);
+  } finally { await closeWorkerMcp(); }
+});
+
 test("code mode only mode hides the other tools from the model, and without a chosen list the worker keeps every tool", async () => {
   configure({});
   try {

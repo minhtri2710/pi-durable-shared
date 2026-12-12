@@ -2,7 +2,7 @@ import type { AgentChange, EntryRecord, Extension, ModelRef, ToolRegistration } 
 import { getSystemMessageText, type SystemMessage } from "@earendil-works/pi-ai";
 import type { CompactionSettings } from "@earendil-works/pi-coding-agent";
 import { syncWorkerMcpExtensions, type DurableRuntime } from "./durable-runtime.ts";
-import { workerMcp } from "./mcp-tools.ts";
+import { workerMcp, workerMcpExtensions, workerMcpReady } from "./mcp-tools.ts";
 import { projectRules } from "./project-rules.ts";
 import { codemodeAgent, type WorkerCodemode } from "./worker-codemode.ts";
 
@@ -104,16 +104,19 @@ export type WorkerAgent = {
 };
 
 /**
- * The `agent` of a new durable worker's conversation, the one place a host assembles it: the MCP servers connected since
- * the runtime opened and the registered worker extensions are installed first, so a chosen tool for them resolves; a chosen
- * list drops the extensions none of whose tools it names; code mode is added or removed as the session has it; compaction
- * is the session's (`null`: none), so no host drifts from the others.
+ * The `agent` of a new durable worker's conversation, the one place a host assembles it: the MCP servers as they stand and
+ * the registered worker extensions are installed first, so a chosen tool for them resolves; a chosen list drops the
+ * extensions none of whose tools it names; code mode is added or removed as the session has it; compaction is the
+ * session's (`null`: none), so no host drifts from the others. A worker with code mode, or with chosen tools (which
+ * `selectWorkerTools` resolved), does not wait for servers still connecting: its scripts' calls to them wait instead. One
+ * with neither reaches MCP tools only as declared tools, so it waits until every server connected or failed.
  */
 export async function workerAgentOptions(runtime: Pick<DurableRuntime, "registry">, agent: WorkerAgent): Promise<AgentChange> {
-  const mcp = await workerMcp();
-  syncWorkerMcpExtensions(runtime.registry, mcp.extensions);
   const code = codemodeAgent(agent.codemode);
-  const remove = [...agent.tools ? unusedExtensions(mcp.extensions, agent.tools) : [], ...code.agent.extensions?.remove ?? []] as Extension[];
+  await (agent.tools || agent.codemode?.enabled ? workerMcp() : workerMcpReady());
+  syncWorkerMcpExtensions(runtime.registry, []);
+  // Read after the sync, with no await between: the objects the registry holds.
+  const remove = [...agent.tools ? unusedExtensions(workerMcpExtensions(), agent.tools) : [], ...code.agent.extensions?.remove ?? []] as Extension[];
   return {
     model: agent.model,
     thinkingLevel: agent.thinkingLevel,

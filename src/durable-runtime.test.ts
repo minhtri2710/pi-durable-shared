@@ -14,6 +14,7 @@ import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts
 import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
+import { closeWorkerMcp, invalidateWorkerMcp, workerMcpReady } from "./mcp-tools.ts";
 
 const TestState = defineDoc<{ value: number }>({ kind: "shared.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
 const context = (sessionId: string, dir = "") => ({ cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => dir }, modelRegistry: { getAll: () => [], getProvider: () => undefined } }) as any;
@@ -90,19 +91,26 @@ test("processState gives every copy of the module the same object under the key 
   assert.equal((globalThis as Record<symbol, unknown>)[Symbol.for(key)], first);
 });
 
-test("a changed workers.mcp extension is replaced and a dropped one is removed; others keep install-if-missing", async () => {
+test("an open runtime's workers.mcp extensions follow the servers as they change, never a host's copy; others keep install-if-missing", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "shared-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
   const ctx = context(`memory-${crypto.randomUUID()}`);
-  const mcp = (name: string) => defineExtension({ name: `workers.mcp.${name}`, tools: [] }) as Extension<ToolRegistration>;
+  t.after(async () => { await closeDurableRuntime(ctx, "shared-test"); await closeWorkerMcp(); if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved; await rm(dir, { recursive: true, force: true }); });
+  const server = { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] };
+  await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { a: server, b: server } }));
+  const first = await workerMcpReady();
+  const stale = defineExtension({ name: "workers.mcp.a", tools: [] }) as Extension<ToolRegistration>;
   const plain = (name: string) => defineExtension({ name, tools: [] }) as Extension<ToolRegistration>;
-  const a1 = mcp("a"), b1 = mcp("b"), p1 = plain("plain");
-  const runtime = await getDurableRuntime(ctx, "shared-test", [a1, b1, p1]);
-  const a2 = mcp("a"), p2 = plain("plain");
-  await getDurableRuntime(ctx, "shared-test", [a2, p2]);
-  const snapshot = runtime.registry.snapshot();
-  assert.equal(snapshot.extension("workers.mcp.a"), a2);
-  assert.equal(snapshot.extension("workers.mcp.b"), undefined);
-  assert.equal(snapshot.extension("plain"), p1);
-  await closeDurableRuntime(ctx, "shared-test");
+  const p1 = plain("plain");
+  const runtime = await getDurableRuntime(ctx, "shared-test", [stale, p1]);
+  assert.deepEqual(["workers.mcp.a", "workers.mcp.b"].map((name) => runtime.registry.snapshot().extension(name)), first.extensions, "the servers' own, not the host's copy");
+  await getDurableRuntime(ctx, "shared-test", [plain("plain")]);
+  assert.equal(runtime.registry.snapshot().extension("plain"), p1);
+  await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { a: server } }));
+  invalidateWorkerMcp();
+  await workerMcpReady();
+  assert.equal(runtime.registry.snapshot().extension("workers.mcp.b"), undefined, "a removed server leaves the open runtime without another open");
+  assert.equal(runtime.registry.snapshot().extension("workers.mcp.a"), first.extensions[0]);
 });
 
 test("a registered worker extension is installed by the next getDurableRuntime, and removed after it is unregistered", async () => {

@@ -7,7 +7,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { setWorkerMcpAuthResolver } from "./mcp-tools.ts";
+import { onWorkerMcpChange, setWorkerMcpAuthResolver, workerMcpExtensions } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
 import { readDescription } from "./read-description.ts";
 import { databasePath, openSessionStore, type SessionStore } from "./session-store.ts";
@@ -223,14 +223,16 @@ function defaultReport(report: Report) {
 
 const isManaged = (name: string) => name.startsWith(MCP_PREFIX) || name.startsWith(WORKER_EXTENSION_PREFIX);
 /**
- * Makes the registry's `workers.mcp.*` and `workers.ext.*` extensions exactly `extensions`' ones plus the registered worker extensions (so a caller cannot drop them): a changed one (another object under the
- * same name) is replaced, one no longer listed is uninstalled. Each install publishes a registry and wakes every parked
- * call, so an unchanged extension is left alone. Other extensions are installed only when missing: one already there by
- * name stays, also the copy an instance before /reload installed (the guards and the board keep their per-instance state
- * on globalThis, so an earlier copy reaches the live instance).
+ * Makes the registry's `workers.mcp.*` extensions the worker MCP servers as they stand (`workerMcpExtensions()`), and its
+ * `workers.ext.*` ones `extensions`' plus the registered worker extensions (so a caller cannot drop them): a changed one
+ * (another object under the same name) is replaced, one no longer listed is uninstalled. A `workers.mcp.*` extension in
+ * `extensions` is not used: a host's copy may be older than the server's state, and would bring back a pending namespace.
+ * Each install publishes a registry and wakes every parked call, so an unchanged extension is left alone. Other
+ * extensions are installed only when missing: one already there by name stays, also the copy an instance before /reload
+ * installed (the guards and the board keep their per-instance state on globalThis, so an earlier copy reaches the live instance).
  */
 export function syncWorkerMcpExtensions(registry: Registry, extensions: readonly Extension<ToolRegistration>[]) {
-  extensions = [...extensions, ...workerExtensions()];
+  extensions = [...extensions.filter((extension) => !extension.name.startsWith(MCP_PREFIX)), ...workerMcpExtensions(), ...workerExtensions()];
   const wanted = new Set(extensions.map((extension) => extension.name));
   for (const installed of registry.snapshot().installed()) if (isManaged(installed.name) && !wanted.has(installed.name)) registry.uninstall(installed);
   for (const extension of extensions) {
@@ -239,6 +241,9 @@ export function syncWorkerMcpExtensions(registry: Registry, extensions: readonly
     if (!current || isManaged(extension.name)) registry.install(extension);
   }
 }
+
+// A server that connects or fails changes its namespace in every open runtime at once, so a script's call parked on it wakes.
+onWorkerMcpChange("pi-durable-shared.runtimes", () => { for (const runtime of runtimes().values()) syncWorkerMcpExtensions(runtime.registry, []); });
 
 /** `options` apply when the runtime is created; a runtime already open keeps the settings it was opened with. */
 export async function getDurableRuntime(ctx: ExtensionContext, namespace: string, extensions: readonly Extension<ToolRegistration>[] = [], options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void } = {}): Promise<DurableRuntime> {
@@ -278,7 +283,7 @@ async function createDurableRuntime(ctx: ExtensionContext, namespace: string, se
   try {
     store = await openSessionStore(ctx, namespace);
     const registry = createRegistry();
-    for (const extension of [WarmingExtension, ...extensions, ...workerExtensions()]) registry.install(extension);
+    for (const extension of [WarmingExtension, ...extensions.filter((extension) => !extension.name.startsWith(MCP_PREFIX)), ...workerMcpExtensions(), ...workerExtensions()]) registry.install(extension);
     const models = createModels();
     syncModels(models, ctx.modelRegistry);
     const { onReport, ...settings } = options;

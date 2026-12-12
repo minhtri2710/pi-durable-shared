@@ -1,6 +1,6 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { workerCodingTools } from "./durable-runtime.ts";
-import { workerMcp } from "./mcp-tools.ts";
+import { workerMcp, workerMcpReady } from "./mcp-tools.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { SearchTools } from "./search-tools.ts";
 import { workerExtensions } from "./worker-extensions.ts";
@@ -17,10 +17,14 @@ type Served = Awaited<ReturnType<typeof workerMcp>>["served"];
 /** The tool names of the server `server` stands for: its configured name, or the spelling its tool names use (`my-srv` as `my_srv`). Matching the name prefix instead would also take the tools of a server whose name continues it (`a` and `a__b`). */
 const serverTools = (served: Served, server: string) => served.filter((item) => item.name === server || mcpNamespace(item.name) === `mcp__${server}`).flatMap((item) => (item.extension.tools ?? []).map((tool) => tool.name));
 
-/** The registrations for tool names: the built-in tools, and the MCP tools of the servers in the user's mcp.json; `mcp__<server>__*` stands for every connected tool of that server. */
+/**
+ * The registrations for tool names: the built-in tools, and the MCP tools of the servers in the user's mcp.json; `mcp__<server>__*`
+ * stands for every connected tool of that server. Waits for servers still connecting only when a name is not a built-in tool.
+ */
 export async function selectWorkerTools(names: string[]): Promise<ToolRegistration[]> {
-  const [{ tools: mcp, errors, served }, coding] = await Promise.all([workerMcp(), workerCodingTools()]);
+  const coding = await workerCodingTools();
   const builtIn = [...coding.tools ?? [], ...SearchTools.tools ?? [], ...workerExtensions().flatMap((extension) => extension.tools ?? [])] as ToolRegistration[];
+  const { tools: mcp, errors, served } = names.every((name) => builtIn.some((tool) => tool.name === name)) ? await workerMcp() : await workerMcpReady();
   const known = new Map([...builtIn.map((tool): [string, ToolRegistration] => [tool.name, tool]), ...mcp.map((tool): [string, ToolRegistration] => [tool.name, tool as ToolRegistration])]);
   // A server of mcp.json that did not connect has no tools here: its reason is part of the answer, or the name would just look misspelled.
   const unavailable = errors.length ? `. Worker MCP servers that are unavailable: ${errors.join("; ")}` : "";
