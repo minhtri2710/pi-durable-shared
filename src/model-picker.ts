@@ -1,0 +1,30 @@
+import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
+import { fuzzyFilter, getKeybindings, Input, SelectList, type Component } from "@earendil-works/pi-tui";
+
+const LIST_KEYS = ["tui.select.up", "tui.select.down", "tui.select.confirm", "tui.select.cancel", "tui.select.pageUp", "tui.select.pageDown"] as const;
+
+/** A model list with a fuzzy search line; the cursor starts on `current` when it is listed. Enter picks, Escape picks nothing. */
+export class ModelPicker implements Component {
+  private search = new Input();
+  private list!: SelectList;
+  private models: string[];
+  private done: (picked?: string) => void;
+  private current: string | undefined;
+  constructor(models: string[], done: (picked?: string) => void, current?: string) { this.models = models; this.done = done; this.current = current; this.filter(); }
+  private filter() {
+    const items = fuzzyFilter(this.models, this.search.getValue(), (key) => key).map((key) => ({ value: key, label: key }));
+    this.list = new SelectList(items, Math.min(Math.max(items.length, 1), 12), getSelectListTheme());
+    this.list.setSelectedIndex(Math.max(0, items.findIndex((item) => item.value === this.current)));
+    this.list.onSelect = (item) => this.done(item.value);
+    this.list.onCancel = () => this.done();
+  }
+  handleInput(data: string) {
+    const kb = getKeybindings();
+    if (LIST_KEYS.some((key) => kb.matches(data, key))) { this.list.handleInput(data); return; }
+    const before = this.search.getValue();
+    this.search.handleInput(data);
+    if (this.search.getValue() !== before) this.filter();
+  }
+  render(width: number) { return [...this.search.render(width), "", ...this.list.render(width)]; }
+  invalidate() { this.list.invalidate(); }
+}
