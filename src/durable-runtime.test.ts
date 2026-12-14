@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -14,7 +14,7 @@ import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
 import { sessionLockName } from "./session-lock.ts";
-import { databasePath } from "./session-store.ts";
+import { databasePath, durableTraces } from "./session-store.ts";
 import { closeWorkerMcp, invalidateWorkerMcp, workerMcpReady } from "./mcp-tools.ts";
 
 const TestState = defineDoc<{ value: number }>({ kind: "shared.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
@@ -202,6 +202,41 @@ async function run(worker: Conversation, content: string) {
   await worker.submit({ type: "input", content }, BACKGROUND_CONTEXT);
   await worker.waitForIdle(BACKGROUND_CONTEXT);
 }
+
+test("a runtime on a session with a directory records content-free durable traces beside its store, readable after its close", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "shared-telemetry-"));
+  const registry = warmRegistry(["TELEMETRY-SECRET-ANSWER"]);
+  const ctx = { ...context(`disk-${crypto.randomUUID()}`, dir), modelRegistry: registry };
+  try {
+    assert.equal(await durableTraces(ctx, "shared-test"), "No telemetry recorded yet.");
+    const runtime = await getDurableRuntime(ctx, "shared-test");
+    const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "warm", modelId: "warm-model" }, extensions: [] } }, BACKGROUND_CONTEXT);
+    await run(worker, "TELEMETRY-SECRET-PROMPT");
+    await closeDurableRuntime(ctx, "shared-test");
+    const path = databasePath(ctx, "shared-test").telemetryPath!;
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    const traces = await durableTraces(ctx, "shared-test", 20);
+    assert.match(traces, /pi\.durable\.submit/);
+    assert.match(traces, /pi\.durable\.phase/);
+    const stored = (await readFile(path)).toString("latin1") + (await readFile(`${path}-wal`).catch(() => Buffer.alloc(0))).toString("latin1");
+    assert.doesNotMatch(stored + traces, /TELEMETRY-SECRET/, "no prompt or answer reaches the telemetry");
+    assert.equal(await durableTraces(context("memory-x"), "shared-test"), "No telemetry: a session without a directory records none.");
+  } finally { await closeDurableRuntime(ctx, "shared-test"); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a telemetry file that cannot open leaves the runtime open without telemetry", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "shared-telemetry-"));
+  const ctx = context(`disk-${crypto.randomUUID()}`, dir);
+  const warned = t.mock.method(console, "warn", () => {});
+  try {
+    await mkdir(databasePath(ctx, "shared-test").telemetryPath!);
+    const runtime = await getDurableRuntime(ctx, "shared-test");
+    await runtime.harness.commit(async (tx) => { (await tx.doc(TestState)).value = 1; }, BACKGROUND_CONTEXT);
+    assert.equal((await runtime.harness.snapshot(TestState, BACKGROUND_CONTEXT))?.value, 1);
+    assert.match(String(warned.mock.calls[0]?.arguments[0]), /telemetry off for shared-test/);
+    await closeDurableRuntime(ctx, "shared-test");
+  } finally { await closeDurableRuntime(ctx, "shared-test"); await rm(dir, { recursive: true, force: true }); }
+});
 
 async function warmWorker(t: TestContext, replies: string[] = [], extensions: Extension<ToolRegistration>[] = []) {
   configureWorkerWarming(() => "idle");

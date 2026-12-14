@@ -37,6 +37,7 @@
   "dependencies": {
     "@earendil-works/pi-codemode": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.10.0",
     "proper-lockfile": "4.1.2"
   },
   "peerDependencies": {

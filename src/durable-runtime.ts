@@ -10,13 +10,13 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-wo
 import { onWorkerMcpChange, setWorkerMcpAuthResolver, workerMcpExtensions } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
 import { readDescription } from "./read-description.ts";
-import { databasePath, openSessionStore, type SessionStore } from "./session-store.ts";
+import { databasePath, openSessionStore, openSessionTelemetry, type SessionStore, type SessionTelemetry } from "./session-store.ts";
 import { MCP_PREFIX, WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-extensions.ts";
 import { armWorkerRequest, cancelWorkerWarmingForOwner, noteWorkerRequest, settleWorkerConversation, stopWorkerWarming, takeWorkerWarmUsage } from "./worker-warming.ts";
 
 // `settling` keys are the host package's id type: swarm's submission ids, teamwork's workflow ids.
 export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string | number> };
-type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean };
+type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean; telemetry?: SessionTelemetry };
 // Opens and closes in flight, process-wide like the runtimes, so an instance started by /reload sees them too.
 const pending = processState("pi-durable-extension.opening", () => new Map<string, Promise<CachedRuntime>>());
 const closing = processState("pi-durable-extension.closing", () => new Map<string, Promise<void>>());
@@ -280,8 +280,10 @@ export async function getDurableRuntime(ctx: ExtensionContext, namespace: string
 async function createDurableRuntime(ctx: ExtensionContext, namespace: string, sessionId: string, path: string, extensions: readonly Extension<ToolRegistration>[], options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void }): Promise<CachedRuntime> {
   let store: SessionStore | undefined;
   let harness: DurableHarness | undefined;
+  let telemetry: SessionTelemetry | undefined;
   try {
     store = await openSessionStore(ctx, namespace);
+    telemetry = await openSessionTelemetry(ctx, namespace);
     const registry = createRegistry();
     for (const extension of [WarmingExtension, ...extensions.filter((extension) => !extension.name.startsWith(MCP_PREFIX)), ...workerMcpExtensions(), ...workerExtensions()]) registry.install(extension);
     const models = createModels();
@@ -289,12 +291,12 @@ async function createDurableRuntime(ctx: ExtensionContext, namespace: string, se
     const { onReport, ...settings } = options;
     // Read once: the env callback outlives this call, and a ctx goes stale after /reload.
     const defaultCwd = ctx.cwd;
-    harness = await Harness.open(store.storage, { models: () => models, registry, env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? defaultCwd }), onReport: onReport ?? defaultReport, settings: { restartLimit: 3, ...settings } }, BACKGROUND_CONTEXT);
-    const runtime = { harness, registry, models, sessionId, releaseLock: store.releaseLock, persistent: store.persistent, settling: new Set<string | number>() };
+    harness = await Harness.open(store.storage, { models: () => models, registry, env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? defaultCwd }), onReport: onReport ?? defaultReport, settings: { restartLimit: 3, ...settings }, ...(telemetry ? { telemetry: telemetry.telemetry } : {}) }, BACKGROUND_CONTEXT);
+    const runtime = { harness, registry, models, sessionId, releaseLock: store.releaseLock, persistent: store.persistent, telemetry, settling: new Set<string | number>() };
     runtimes().set(path, runtime);
     harness.resume();
     return runtime;
-  } catch (error) { await (harness ? harness.close(BACKGROUND_CONTEXT) : store?.storage.close(BACKGROUND_CONTEXT))?.catch(() => {}); await store?.releaseLock(); throw error; }
+  } catch (error) { await (harness ? harness.close(BACKGROUND_CONTEXT) : store?.storage.close(BACKGROUND_CONTEXT))?.catch(() => {}); await telemetry?.close().catch(() => {}); await store?.releaseLock(); throw error; }
 }
 
 /** Whether `runtime` is still the open one for this session, so a caller racing a shutdown does not keep a closed one. */
@@ -312,8 +314,13 @@ export async function closeDurableRuntime(ctx: ExtensionContext, namespace: stri
     if (!runtime) return;
     if (runtimes().get(path) === runtime) runtimes().delete(path);
     cancelWorkerWarmingForOwner(runtime.models);
+    // The Harness ends its spans first; the telemetry then drains into its file, closed before the lock goes.
     try { await runtime.harness.close(BACKGROUND_CONTEXT); }
-    finally { await runtime.releaseLock(); }
+    finally {
+      try { await runtime.telemetry?.close(); }
+      catch (error) { console.warn(`[pi-durable] telemetry close failed: ${error instanceof Error ? error.message : String(error)}`); }
+      finally { await runtime.releaseLock(); }
+    }
   })().finally(() => closing.delete(path));
   closing.set(path, closingRuntime);
   await closingRuntime;
