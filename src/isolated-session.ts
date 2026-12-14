@@ -1,0 +1,62 @@
+import { type Api, createProvider, InMemoryCredentialStore, type Model, type Usage } from "@earendil-works/pi-ai";
+import { createExtensionRuntime, type ModelRegistry, ModelRuntime, type ResourceLoader } from "@earendil-works/pi-coding-agent";
+
+/**
+ * A model runtime for isolated SDK sessions (factory runs, benchmark trials) whose providers are the session's own, so
+ * extension providers and the session's credentials work there: every provider of `source` is registered as one that resolves auth and streams
+ * through `source`. Nothing is read from or written to auth.json or models.json.
+ */
+export async function bridgeRuntime(source: ModelRegistry): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+  const groups = new Map<string, Model<Api>[]>();
+  for (const model of source.getAll()) groups.set(model.provider, [...groups.get(model.provider) ?? [], model]);
+  for (const [id, models] of groups) {
+    const original = source.getProvider(id);
+    runtime.registerNativeProvider(createProvider<Api>({
+      id,
+      name: original?.name ?? id,
+      auth: {
+        apiKey: {
+          name: `Pi session auth (${id})`,
+          // Resolved as a request resolves it, not from the registry's cached configured-provider list, which lags a provider just registered.
+          async check() { return (await source.getApiKeyAndHeaders(models[0]!)).ok ? { type: "api_key", source: "Pi session" } : undefined; },
+          async resolve() {
+            const result = await source.getApiKeyAndHeaders(models[0]!);
+            return result.ok ? { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" } : undefined;
+          },
+        },
+      },
+      models,
+      api: {
+        stream: (model, context, options) => source.stream(model, context as any, options as any),
+        streamSimple: (model, context, options) => source.streamSimple(model, context as any, options),
+      },
+    }));
+  }
+  return runtime;
+}
+
+/** A loader with nothing in it: no extensions (so no MCP, codemode or subagents), skills, context files or prompts. */
+export const EMPTY_LOADER: ResourceLoader = {
+  getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
+  getSkills: () => ({ skills: [], diagnostics: [] }),
+  getPrompts: () => ({ prompts: [], diagnostics: [] }),
+  getThemes: () => ({ themes: [], diagnostics: [] }),
+  getAgentsFiles: () => ({ agentsFiles: [] }),
+  getSystemPrompt: () => undefined,
+  getSystemPromptSource: () => undefined,
+  getAppendSystemPrompt: () => [],
+  getAppendSystemPromptSources: () => [],
+  extendResources: () => {},
+  reload: async () => {},
+};
+
+/** The model `provider/id` of `runtime`, or undefined. */
+export function runtimeModel(runtime: ModelRuntime, spec: string) {
+  const slash = spec.indexOf("/");
+  return runtime.getModel(spec.slice(0, slash), spec.slice(slash + 1)) as Model<Api> | undefined;
+}
+
+export const zeroUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+/** Every token field and cost category of `a` and `b` added. */
+export const addUsage = (a: Usage, b: Usage): Usage => ({ input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, totalTokens: a.totalTokens + b.totalTokens, cost: { input: a.cost.input + b.cost.input, output: a.cost.output + b.cost.output, cacheRead: a.cost.cacheRead + b.cost.cacheRead, cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite, total: a.cost.total + b.cost.total } });
