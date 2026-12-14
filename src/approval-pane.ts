@@ -13,9 +13,10 @@ export type PaneControl = {
   follow(): void;
   /** Scroll back to the first row. */
   top(): void;
-  /** Load the selected row's detail again, when `detail.wanted()`. */
-  reloadDetail(): void;
 };
+
+/** What a detail watch shows: the lines, or why it cannot. */
+export type DetailUpdate = { lines: string[] } | { error: unknown };
 
 export type PaneSpec<V, R extends PaneRow> = {
   /** Prefixes a parked call's id, as in `swarm:12`. */
@@ -33,8 +34,11 @@ export type PaneSpec<V, R extends PaneRow> = {
   subscribe(listener: () => void): () => void;
   /** Absent without pi-guards: the pane then only shows parked calls. */
   decide?(taskId: number, allow: boolean): Promise<string>;
-  /** The selected row's detail (a transcript, a report). It reads transcripts and git, so the pane asks for one row at a time. */
-  detail: { name: string; intervalMs: number; wanted(): boolean; load(id: string): Promise<string[]>; /** Whether the row's detail still changes, so the timer reloads it; `row.active` when absent. */ refresh?(row: R): boolean };
+  /**
+   * The selected row's detail (a transcript, a report). `watch` shows it through `show` now and whenever it changes, and
+   * returns the stop; the pane keeps one open, for the selected row while its body is shown.
+   */
+  detail: { name: string; watch(id: string, show: (update: DetailUpdate) => void): () => void };
   /** x, then y: stops a worker or cancels a workflow. */
   stop: { label: string; confirm(row: R): string; acting(row: R): string; run(id: string): Promise<void> };
   title(view: V, rows: readonly R[], waiting: number): string;
@@ -69,10 +73,10 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
   }
   await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
     let selectedId = rows[0]!.id, scroll = 0, tail = spec.followTail ?? false, note = "", closed = false;
-    let body: string[] = [], bodyOf: string | undefined, loading = false, again = false, confirming: string | undefined;
+    let body: string[] = [], bodyOf: string | undefined, confirming: string | undefined;
     // The parked call whose whole command is shown for a y/n, its own scroll, and whether its last line has been on screen.
     let approving: number | undefined, seenEnd = false, commandScroll = 0;
-    const endApproval = () => { approving = undefined; seenEnd = false; commandScroll = 0; };
+    const endApproval = () => { approving = undefined; seenEnd = false; commandScroll = 0; syncDetail(); };
     const selected = () => rows.find((row) => row.id === selectedId);
     const listTheme = {
       selectedPrefix: (text: string) => theme.fg("accent", text),
@@ -87,30 +91,27 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
       if (!selected()) { selectedId = rows[0]?.id ?? ""; scroll = 0; tail = spec.followTail ?? false; }
       list = new SelectList(rows.map((row) => ({ value: row.id, label: replaceControlCharacters(row.label) })), spec.listRows, listTheme);
       list.setSelectedIndex(rows.findIndex((row) => row.id === selectedId));
-      list.onSelectionChange = (item) => { selectedId = item.value; scroll = 0; tail = spec.followTail ?? false; loadDetail(); };
+      list.onSelectionChange = (item) => { selectedId = item.value; scroll = 0; tail = spec.followTail ?? false; syncDetail(); };
     };
-    // One load at a time; one asked for meanwhile runs after it. A result is kept only for the row still selected.
-    const loadDetail = () => {
-      if (!spec.detail.wanted() || !selected()) return;
-      if (loading) { again = true; return; }
-      const id = selectedId;
-      loading = true;
-      void spec.detail.load(id).then((lines) => {
-        if (closed || id !== selectedId) return;
-        body = lines.flatMap((line) => line.split("\n"));
-        bodyOf = id;
+    // One detail watch, for the selected row while its body is shown: opened when it is wanted, stopped when it no longer is.
+    // An update is kept only from the watch still open, so a stopped one cannot land after the next.
+    let watchedId: string | undefined, stopDetail: (() => void) | undefined;
+    const syncDetail = () => {
+      const want = !closed && approving === undefined && selected() ? selectedId : undefined;
+      if (want === watchedId) return;
+      stopDetail?.();
+      stopDetail = undefined;
+      watchedId = want;
+      body = []; bodyOf = undefined;
+      if (want === undefined) return;
+      const stop = spec.detail.watch(want, (update) => {
+        if (closed || watchedId !== want) return;
+        body = "lines" in update ? update.lines.flatMap((line) => line.split("\n")) : [`Could not load the ${spec.detail.name}: ${update.error instanceof Error ? update.error.message : String(update.error)}`];
+        bodyOf = want;
         tui.requestRender();
-      }).catch((error) => {
-        if (closed || id !== selectedId) return;
-        body = [`Could not load the ${spec.detail.name}: ${error instanceof Error ? error.message : String(error)}`];
-        bodyOf = id;
-        tui.requestRender();
-      }).finally(() => {
-        loading = false;
-        const rerun = again || id !== selectedId;
-        again = false;
-        if (!closed && rerun) loadDetail();
       });
+      // A show during `watch` may have moved on already; then this stop belongs to no open watch.
+      if (watchedId === want) stopDetail = stop; else stop();
     };
     // One load at a time, like the detail: a slow older load cannot land after a newer one.
     let reloading = false, reloadAgain = false;
@@ -126,7 +127,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         rebuild();
         if (confirming && !selected()?.active) confirming = undefined;
         if (approving !== undefined && selected()?.parked[0]?.taskId !== approving) endApproval();
-        loadDetail();
+        syncDetail();
         tui.requestRender();
       }).catch((error) => {
         if (closed) return;
@@ -138,20 +139,15 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
       });
     };
     const unsubscribe = spec.subscribe(reload);
-    // A transcript changes without a commit, so the detail also refreshes on this timer.
-    const timer = setInterval(() => {
-      const row = selected();
-      if (!closed && spec.detail.wanted() && row && (spec.detail.refresh?.(row) ?? row.active) && approving === undefined) loadDetail();
-    }, spec.detail.intervalMs);
     rebuild();
-    loadDetail();
+    syncDetail();
     // The rows the body is shown in, as the last render had them: a page is that many rows, no more.
     let viewport = 1, tooSmall = false;
     const act = (label: string, run: () => Promise<string | void>) => {
       note = `${label}...`;
       void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { if (closed) return; reload(); tui.requestRender(); });
     };
-    const control: PaneControl = { follow: () => { tail = spec.followTail ?? false; }, top: () => { scroll = 0; }, reloadDetail: loadDetail };
+    const control: PaneControl = { follow: () => { tail = spec.followTail ?? false; }, top: () => { scroll = 0; } };
     return {
       render(width: number): string[] {
         const current = selected();
@@ -231,14 +227,14 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         else if (spec.key?.(data, current, control)) { /* taken by the host */ }
         else if ((matchesKey(data, "a") || matchesKey(data, "d")) && current?.parked.length && spec.decide) {
           const taskId = current.parked[0]!.taskId;
-          if (matchesKey(data, "a")) { approving = taskId; seenEnd = false; commandScroll = 0; }
+          if (matchesKey(data, "a")) { approving = taskId; seenEnd = false; commandScroll = 0; syncDetail(); }
           else act(`Denied ${spec.host}:${taskId}`, () => spec.decide!(taskId, false));
         } else if (matchesKey(data, "x") && current?.active) confirming = current.id;
         else return;
         tui.requestRender();
       },
       invalidate() { list.invalidate(); },
-      dispose() { closed = true; clearInterval(timer); unsubscribe(); },
+      dispose() { closed = true; syncDetail(); unsubscribe(); },
     };
   }, { overlay: true, overlayOptions: { anchor: "top-right", width: "60%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN } });
 }

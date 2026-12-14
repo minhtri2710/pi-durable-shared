@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
-import { openApprovalPane, type PaneRow, type PaneSpec } from "./approval-pane.ts";
+import { type DetailUpdate, openApprovalPane, type PaneRow, type PaneSpec } from "./approval-pane.ts";
 
 const PAGE_DOWN = "\u001b[6~", DOWN = "\u001b[B", ESC = "\u001b";
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -11,12 +11,13 @@ const LONG = Array.from({ length: 60 }, (_, index) => `echo line-${index + 1}`).
 
 function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {}) {
   let items = initial, changed: (() => void) | undefined, unsubscribed = false;
-  const calls = { decided: [] as unknown[], stopped: [] as string[], notices: [] as string[], details: [] as string[], hosted: [] as string[] };
+  const calls = { decided: [] as unknown[], stopped: [] as string[], notices: [] as string[], details: [] as string[], unwatched: [] as string[], hosted: [] as string[] };
+  const shows = new Map<string, (update: DetailUpdate) => void>();
   const spec: PaneSpec<Item[], Item> = {
     host: "demo", noun: "item", listRows: 5, nonInteractive: "needs a tui", emptyNotice: "none",
     load: async () => items, rows: (view) => view, subscribe: (listener) => { changed = listener; return () => { unsubscribed = true; }; },
     decide: async (taskId, allow) => { calls.decided.push([taskId, allow]); return "delivered"; },
-    detail: { name: "detail", intervalMs: 60_000, wanted: () => true, load: async (id) => { calls.details.push(id); return [`detail of ${id}`]; } },
+    detail: { name: "detail", watch: (id, show) => { calls.details.push(id); shows.set(id, show); show({ lines: [`detail of ${id}`] }); return () => { calls.unwatched.push(id); }; } },
     stop: { label: "stop", confirm: (row) => `Stop ${row.title}? y/n`, acting: (row) => `Stopping ${row.title}`, run: async (id) => { calls.stopped.push(id); } },
     title: (_view, rows, waiting) => `Demo · ${rows.length} total${waiting ? ` · ${waiting} awaiting approval` : ""}`,
     rule: (current) => current ? `about ${current.title}` : "",
@@ -41,7 +42,7 @@ function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {
     await openApprovalPane({ mode, ui } as never, spec);
     return { closed };
   };
-  return { run, calls, set: (next: Item[]) => { items = next; changed?.(); }, unsubscribed: () => unsubscribed };
+  return { run, calls, show: (id: string, update: DetailUpdate) => shows.get(id)!(update), set: (next: Item[]) => { items = next; changed?.(); }, unsubscribed: () => unsubscribed };
 }
 const item = (id: string, extra: Partial<Item> = {}): Item => ({ id, title: `T${id}`, active: true, label: `● T${id}`, parked: [], ...extra });
 
@@ -131,14 +132,34 @@ test("x then y stops the selected row, any other key does not, and a row that ca
   });
 });
 
-test("the detail refreshes on the timer for a row the host marks live, even one that cannot be stopped, and not for a settled one", async () => {
-  const wait = () => new Promise((resolve) => setTimeout(resolve, 40));
-  const live = harness([item("a", { active: false })], { detail: { name: "detail", intervalMs: 5, wanted: () => true, refresh: () => true, load: async (id) => { live.calls.details.push(id); return [id]; } } });
-  await live.run(async () => { await wait(); });
-  assert.ok(live.calls.details.length > 1, "a live row's detail is loaded again");
-  const settled = harness([item("a", { active: false })], { detail: { name: "detail", intervalMs: 5, wanted: () => true, load: async (id) => { settled.calls.details.push(id); return [id]; } } });
-  await settled.run(async () => { await wait(); });
-  assert.deepEqual(settled.calls.details, ["a"], "without refresh, an inactive row loads once");
+test("one detail watch is open, for the selected row: it shows each update, moves with the selection and closes with the pane", async () => {
+  const h = harness([item("a"), item("b")]);
+  await h.run(async (pane) => {
+    assert.deepEqual(h.calls.details, ["a"]);
+    h.show("a", { lines: ["first", "second\nthird"] });
+    assert.match(pane.render(100).join("\n"), /first[\s\S]*third/);
+    h.show("a", { error: new Error("gone") });
+    assert.match(pane.render(100).join("\n"), /Could not load the detail: gone/);
+    pane.handleInput(DOWN);
+    assert.deepEqual([h.calls.details, h.calls.unwatched], [["a", "b"], ["a"]]);
+    h.show("a", { lines: ["stale"] });
+    assert.doesNotMatch(pane.render(100).join("\n"), /stale/);
+    h.set([item("b"), item("c")]);
+    await tick();
+    assert.deepEqual(h.calls.details, ["a", "b"], "a reload keeps the open watch");
+  });
+  assert.deepEqual(h.calls.unwatched, ["a", "b"]);
+});
+
+test("the detail watch stops while a parked command is shown for approval and opens again after", async () => {
+  const h = harness([item("a", { parked: [{ taskId: 7, command: "git push" }] })]);
+  await h.run(async (pane) => {
+    pane.handleInput("a");
+    assert.deepEqual(h.calls.unwatched, ["a"]);
+    pane.handleInput("n");
+    assert.deepEqual(h.calls.details, ["a", "a"]);
+    assert.match(pane.render(100).join("\n"), /detail of a/);
+  });
 });
 
 test("without decide the pane shows no parked command and a and d do nothing", async () => {
