@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { chmod, mkdir, open } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, open, realpath } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage, type Storage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -19,15 +19,17 @@ export function databasePath(ctx: ExtensionContext, namespace: string) {
 }
 
 /**
- * Opens the session's durable store: an owner-only SQLite file one process at a time may hold (the lock is reclaimed
+ * Opens the session's durable store: an owner-only SQLite file one process at a time may hold (a kernel lock, freed
  * when its process dies), or memory storage when the session has no directory. A failure closes what opened and
  * releases the lock.
  */
 export async function openSessionStore(ctx: ExtensionContext, namespace: string): Promise<SessionStore> {
   const { path, persistent } = databasePath(ctx, namespace);
   if (!persistent) return { storage: new MemoryStorage(), releaseLock: async () => {}, path, persistent };
-  await mkdir(ctx.sessionManager.getSessionDir(), { recursive: true, mode: 0o700 });
-  const releaseLock = await acquireSessionLock(`${path}.lock`);
+  const dir = ctx.sessionManager.getSessionDir();
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  // One lock per file, whatever symlink the session directory is reached through.
+  const releaseLock = await acquireSessionLock(join(await realpath(dir), basename(path)));
   let storage: Storage | undefined;
   try {
     const file = await open(path, fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);

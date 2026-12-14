@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { processLockState } from "@earendil-works/chord/workers/child";
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { CompactionTask, defineDoc, defineExtension, Harness, hook, ProviderDoc, type Conversation, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -14,6 +13,8 @@ import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts
 import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
+import { sessionLockName } from "./session-lock.ts";
+import { databasePath } from "./session-store.ts";
 import { closeWorkerMcp, invalidateWorkerMcp, workerMcpReady } from "./mcp-tools.ts";
 
 const TestState = defineDoc<{ value: number }>({ kind: "shared.runtime-test", version: 1, scope: "session", initial: () => ({ value: 0 }), checkpointWhen: () => false });
@@ -52,29 +53,28 @@ test("a shutdown while an open is pending closes that runtime and does not reope
   assert.equal(await hasDurableRuntime(ctx, "shared-test"), false);
 });
 
-test("a failed open closes its storage and releases the lock; a lock left by a dead process is reclaimed", async () => {
+test("a failed open closes its storage before it releases the lock, and the store opens again", async () => {
   const dir = await mkdtemp(join(tmpdir(), "shared-lock-"));
   const ctx = context(`disk-${crypto.randomUUID()}`, dir);
   const real = Harness.open;
   const { SqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite");
   const closeStorage = SqliteStorage.prototype.close;
+  const lockState = async () => processLockState(sessionLockName(join(await realpath(dir), basename(databasePath(ctx, "shared-test").path))), BACKGROUND_CONTEXT);
   const events: string[] = [];
   let storage: any;
   try {
-    // A failed open closes its storage before it releases the lock.
-    SqliteStorage.prototype.close = function (this: any, context) { events.push(`close:${readdirSync(dir).some((name) => name.endsWith(".lock"))}`); return closeStorage.call(this, context); };
+    SqliteStorage.prototype.close = async function (this: any, context) { events.push(`close:${await lockState()}`); return closeStorage.call(this, context); };
     (Harness as any).open = async (opened: any) => { storage = opened; throw new Error("open failed"); };
     await assert.rejects(getDurableRuntime(ctx, "shared-test"), /open failed/);
     (Harness as any).open = real;
     assert.equal(storage.closed, true);
-    assert.deepEqual(events, ["close:true"]);
-    assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith(".lock")), []);
-    const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
-    const sqlite = (await readdir(dir)).find((name) => name.endsWith(".sqlite"))!;
-    await writeFile(join(dir, `${sqlite}.lock`), String(dead));
+    assert.deepEqual(events, ["close:held"]);
+    assert.equal(await lockState(), "free");
     await getDurableRuntime(ctx, "shared-test");
+    assert.equal(await lockState(), "held");
     await closeDurableRuntime(ctx, "shared-test");
-    assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith(".lock")), []);
+    assert.equal(await lockState(), "free");
+    assert.deepEqual((await readdir(dir)).filter((name) => /\.(lock|tmp)/.test(name)), [], "no lock files beside the store");
   } finally {
     (Harness as any).open = real;
     SqliteStorage.prototype.close = closeStorage;
