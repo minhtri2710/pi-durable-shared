@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { formatLevelsPrompt, parseLevels, readLevels, registerLevelsProvider, resolveLevel } from "./levels.ts";
+import { demoteModel, fallbackModel, formatLevelsPrompt, isTransientModelError, parseLevels, readLevels, registerLevelsProvider, resetDemotedModels, resolveLevel } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
@@ -58,4 +58,39 @@ test("formatLevelsPrompt lists configured levels in order and is undefined when 
   const text = formatLevelsPrompt({ medium: [{ model: "c/d" }], hard: [{ model: "a/b", thinking: "high" }, { model: "e/f" }] })!;
   assert.match(text, /\n- medium: c\/d\n- hard: a\/b \(high\), e\/f$/);
   assert.doesNotMatch(text, /easy/);
+});
+
+test("isTransientModelError: a model error that waiting or another model can get past is transient; an abort, auth or bad request is not", () => {
+  for (const detail of ["429 model_cooldown: all credentials for faux-1 are cooling down", "rate_limit_error: Too many requests", "503 Service Unavailable", "overloaded_error", "insufficient_quota"]) assert.equal(isTransientModelError("model_error", detail), true, detail);
+  for (const [reason, detail] of [["aborted", undefined], ["model_error", "401 Unauthorized"], ["model_error", "400 invalid_request_error: max_tokens too large"], ["model_error", "403 Forbidden: rate limited project"], ["model_error", "provider down"], ["turn_limit", "429"]] as const) assert.equal(isTransientModelError(reason, detail), false, `${reason} ${detail}`);
+});
+
+test("fallbackModel takes the next usable model of the levels listing the current one, skipping tried ones, and gives up outside any level", () => {
+  const reg = { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (model: { provider: string }) => model.provider !== "nokey" } as any;
+  const levels = { easy: [{ model: "p/w" }], medium: [{ model: "p/x" }, { model: "nokey/y" }, { model: "p/z", thinking: "high" as const }], hard: [{ model: "p/z" }, { model: "p/v" }] };
+  const next = (current: string, attempted: string[] = []) => { resetDemotedModels(); return fallbackModel(levels, reg, { provider: current.split("/")[0], modelId: current.split("/")[1] }, attempted)?.spec; };
+  resetDemotedModels();
+  try {
+    assert.deepEqual(fallbackModel(levels, reg, { provider: "p", modelId: "x" }, []), { provider: "p", modelId: "z", spec: "p/z", thinking: "high" });
+    assert.equal(next("p/z"), "p/x");
+    assert.equal(next("p/z", ["p/x"]), "p/v");
+    assert.equal(next("p/x", ["p/z"]), undefined);
+    assert.equal(next("p/unlisted"), undefined);
+    assert.equal(fallbackModel({}, reg, { provider: "p", modelId: "x" }, []), undefined, "no levels, no fallback");
+  } finally { resetDemotedModels(); }
+});
+
+test("demoteModel and fallbackModel push a rate-limited model to the end of its levels without losing rotation when all are demoted", () => {
+  const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
+  const levels = { medium: [{ model: "p/a" }, { model: "p/b" }, { model: "p/c" }] };
+  resetDemotedModels();
+  try {
+    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/a");
+    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [])?.spec, "p/b");
+    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/b", "p/a is now at the end");
+    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "b" }, [])?.spec, "p/c");
+    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/c", "order is now [p/c, p/a, p/b]");
+    demoteModel("p/c");
+    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/a", "all demoted rotates back to the earliest demoted model");
+  } finally { resetDemotedModels(); }
 });

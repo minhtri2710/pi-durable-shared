@@ -160,6 +160,11 @@ export async function flushDurableUsage(runtime: DurableRuntime, pi: Pick<Extens
   } catch {}
 }
 
+/** Refreshes a durable runtime's model registry from the host session's, picking up providers registered after the runtime opened (such as after /reload). */
+export function syncRuntimeModels(runtime: Pick<DurableRuntime, "models">, source: ModelRegistry) {
+  syncModels(runtime.models, source);
+}
+
 function syncModels(target: MutableModels, source: ModelRegistry) {
   const groups = new Map<string, Model<Api>[]>();
   for (const model of source.getAll()) {
