@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -134,13 +134,25 @@ type AuthResolver = (provider: string) => Promise<string | undefined>;
 // time while the first set stays open. `holders`: the sessions of pi-swarm and pi-teamwork using the set; the last to let go closes it.
 // `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
 // `listeners`: called after every change, by key, so a module loaded again replaces its own.
-const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void> }));
+const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; configStamp?: string; authStamp?: string; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void> }));
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
 }
 
 const readJson = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; } };
+const mcpConfigFile = () => join(getAgentDir(), "mcp.json");
+const mcpAuthFile = () => join(getAgentDir(), "mcp-auth.json");
+/** Lightweight file stamp (stat only) so external edits to mcp.json or OAuth sign-ins in mcp-auth.json trigger reconcile without waiting for mcp_servers_change or RETRY_MS. */
+const fileStamp = (file: string): string => {
+  try {
+    const s = statSync(file);
+    return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    return `error:${(error as Error).message}`;
+  }
+};
 const expandHome = (value: string) => value === "~" ? homedir() : value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(2)) : value;
 // Mirrors Pi's core/resolve-config-value.js: `$NAME` / `${NAME}` from the environment, `$$` / `$!` escapes, an empty variable is unset; an unset one fails the server instead of sending an empty secret.
 const envValue = (name: string) => {
@@ -445,6 +457,8 @@ function publish() {
 /** Reads mcp.json again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
 function reconcile() {
   shared.stale = false;
+  shared.configStamp = fileStamp(mcpConfigFile());
+  shared.authStamp = fileStamp(mcpAuthFile());
   sweepTempFilesOnce();
   const errors: string[] = [];
   let servers: Server[] = [];
@@ -465,13 +479,18 @@ function reconcile() {
 
 /**
  * The worker MCP servers as they stand now, without waiting for one still connecting. The first call starts connecting
- * every server of mcp.json, once per process; a call after `invalidateWorkerMcp()`, or `RETRY_MS` after a server failed or
- * the configuration had errors, reads mcp.json again and connects what changed and what failed.
+ * every server of mcp.json, once per process; a call after `invalidateWorkerMcp()`, after `mcp.json` changes on disk,
+ * after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the configuration had
+ * errors, reads mcp.json again and connects what changed and what failed.
  */
 export function workerMcp(): Promise<Connected> {
   const due = (at: number | undefined) => Date.now() - (at ?? 0) >= RETRY_MS;
-  const retry = [...shared.entries?.values() ?? []].some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
-  if (!shared.view || shared.stale || retry) reconcile();
+  const values = [...shared.entries?.values() ?? []];
+  const hasFailed = values.some((entry) => entry.status === "failed");
+  const retry = values.some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
+  const configChanged = shared.view !== undefined && fileStamp(mcpConfigFile()) !== shared.configStamp;
+  const authChanged = shared.view !== undefined && hasFailed && fileStamp(mcpAuthFile()) !== shared.authStamp;
+  if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile();
   return shared.view!;
 }
 /** `workerMcp()` once no server is connecting: each has connected or failed. */
@@ -498,7 +517,7 @@ export function invalidateWorkerMcp() {
 /** Closes the connections, and waits for those still connecting to close; the next `workerMcp()` connects again. */
 export async function closeWorkerMcp() {
   const entries = shared.entries;
-  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.readOnly = undefined; shared.stale = false;
+  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;
   await Promise.all([...entries?.values() ?? []].map((entry) => entry.link ? closeLink(entry.link) : entry.settled));
 }
 /** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. */

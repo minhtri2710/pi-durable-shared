@@ -576,3 +576,50 @@ test("a script's call to a server that fails while it waits ends with the server
   } finally { await closeDurableRuntime(worker.ctx, "pi-mcp-failed-test"); await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
 
+test("workerMcp reconciles automatically when mcp.json is edited on disk without invalidateWorkerMcp, keeping unchanged connections", async () => {
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+  try {
+    const first = await workerMcpReady();
+    assert.deepEqual(first.served.map((item) => item.name), ["fixture"]);
+    write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, added: { command: process.execPath, args: [fixture] } } });
+    const second = await workerMcpReady();
+    assert.deepEqual(second.served.map((item) => item.name), ["added", "fixture"]);
+    assert.equal(second.links.find((link) => first.links.includes(link)), first.links[0], "unchanged server stays connected");
+  } finally { await closeWorkerMcp(); }
+});
+
+test("workerMcp retries a failed OAuth server immediately when mcp-auth.json changes on disk", async () => {
+  const { createServer } = await import("node:http");
+  const { mcpNamespace } = await import("@earendil-works/pi-mcp");
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      if (request.headers.authorization !== "Bearer fresh-oauth-token") { response.writeHead(401).end(); return; }
+      const message = body ? JSON.parse(body) : undefined;
+      if (!message || message.id === undefined) { response.writeHead(202).end(); return; }
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "oauth-http", version: "1" } }
+        : message.method === "tools/list" ? { tools: [{ name: "whoami", inputSchema: { type: "object", properties: {} } }] } : {};
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
+  const authFile = join(AGENT_DIR, "mcp-auth.json");
+  rmSync(authFile, { force: true });
+  write("mcp.json", { mcpServers: { "oauth-srv": { url } } });
+  try {
+    const first = await workerMcpReady();
+    assert.equal(first.served.length, 0);
+    assert.match(first.errors[0] ?? "", /needs sign-in/);
+    writeFileSync(authFile, JSON.stringify({ [`${mcpNamespace("oauth-srv")}|${new URL(url).href}`]: { serverUrl: url, tokens: { access_token: "fresh-oauth-token", token_type: "Bearer" } } }));
+    const second = await workerMcpReady();
+    assert.deepEqual(second.errors, []);
+    assert.deepEqual(second.tools.map((t) => t.name), ["mcp__oauth_srv__whoami"]);
+  } finally {
+    rmSync(authFile, { force: true });
+    await closeWorkerMcp();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
