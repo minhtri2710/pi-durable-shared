@@ -1,8 +1,7 @@
-import { join } from "node:path";
 import { MODEL_THINKING_LEVELS, type ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
-import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { readJsonObject } from "./config-file.ts";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { parseModel } from "./model.ts";
+import { processState } from "./process-state.ts";
 
 export const TASK_LEVELS = ["easy", "medium", "hard"] as const;
 export type TaskLevel = (typeof TASK_LEVELS)[number];
@@ -33,9 +32,22 @@ export function parseLevels(raw: unknown, file: string): LevelsConfig {
   return result;
 }
 
-/** The levels of pi-utils.json; a missing or malformed file is no levels, so a bad config never stops delegation (pi-utils reports it). */
-export function readLevels(file = join(getAgentDir(), "pi-utils.json")): LevelsConfig {
-  try { return parseLevels(readJsonObject(file)?.levels, file); } catch { return {}; }
+// Process-wide, so a /reload and every copy of this package see the same provider.
+const provider = processState("pi-durable-shared.levels-provider", () => ({} as { get?: () => LevelsConfig }));
+
+/**
+ * Makes `get` the source of every `readLevels()` in the process; pi-utils, which owns the levels config, registers it.
+ * Registering again replaces the earlier provider. Returns the function that unregisters it; unregistering after a
+ * replacement leaves the replacement in place.
+ */
+export function registerLevelsProvider(get: () => LevelsConfig): () => void {
+  provider.get = get;
+  return () => { if (provider.get === get) delete provider.get; };
+}
+
+/** The registered provider's levels, or none when no provider is registered or it throws, so delegation never stops on levels. */
+export function readLevels(): LevelsConfig {
+  try { return provider.get?.() ?? {}; } catch { return {}; }
 }
 
 /** The first model of `level` that the registry knows and has auth for, or undefined when the level is unset or none is usable. */

@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { formatLevelsPrompt, parseLevels, readLevels, resolveLevel } from "./levels.ts";
+import { formatLevelsPrompt, parseLevels, readLevels, registerLevelsProvider, resolveLevel } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
+process.env.PI_CODING_AGENT_DIR = DIR;
 
 const registry = (known: string[], authenticated: string[]) => ({
   find: (provider: string, id: string) => known.includes(`${provider}/${id}`) ? { provider, id } : undefined,
@@ -27,17 +28,19 @@ test("parseLevels keeps valid entries and names the bad value", () => {
   ] as const) assert.throws(() => parseLevels(raw, "f"), message);
 });
 
-test("readLevels is empty for a missing, levels-less or malformed file", () => {
-  const file = join(DIR, "pi-utils.json");
-  assert.deepEqual(readLevels(file), {});
-  writeFileSync(file, JSON.stringify({ compact: { enabled: true } }));
-  assert.deepEqual(readLevels(file), {});
-  writeFileSync(file, "{ broken");
-  assert.deepEqual(readLevels(file), {});
-  writeFileSync(file, JSON.stringify({ levels: { easy: [{ model: "bad" }] } }));
-  assert.deepEqual(readLevels(file), {});
-  writeFileSync(file, JSON.stringify({ levels: { easy: [{ model: "a/b", thinking: "low" }] } }));
-  assert.deepEqual(readLevels(file), { easy: [{ model: "a/b", thinking: "low" }] });
+test("readLevels is the registered provider's levels, and none without a provider even when pi-utils.json exists", () => {
+  writeFileSync(join(DIR, "pi-utils.json"), JSON.stringify({ levels: { easy: [{ model: "a/b" }] } }));
+  assert.deepEqual(readLevels(), {});
+  const first = registerLevelsProvider(() => ({ easy: [{ model: "a/b", thinking: "low" }] }));
+  assert.deepEqual(readLevels(), { easy: [{ model: "a/b", thinking: "low" }] });
+  const second = registerLevelsProvider(() => ({ hard: [{ model: "c/d" }] }));
+  first();
+  assert.deepEqual(readLevels(), { hard: [{ model: "c/d" }] }, "a stale unregister leaves the replacement");
+  second();
+  assert.deepEqual(readLevels(), {});
+  const failing = registerLevelsProvider(() => { throw new Error("broken"); });
+  assert.deepEqual(readLevels(), {});
+  failing();
 });
 
 test("resolveLevel picks the first known, authenticated model of the level and is undefined otherwise", () => {
