@@ -1,46 +1,94 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runConfined } from "./sandbox.ts";
+import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "./sandbox.ts";
 
-async function box() {
+/** A repository with one commit, a fake home with a secret next to it, and a listener on the host's loopback. */
+async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "sandbox-")));
-  const work = join(root, "work"), scratch = join(root, "scratch");
-  await mkdir(work); await mkdir(join(scratch, "home"), { recursive: true }); await mkdir(join(scratch, "tmp"));
-  return { root, work, scratch, done: () => rm(root, { recursive: true, force: true }) };
+  const repo = join(root, "repo");
+  await mkdir(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-q");
+  await writeFile(join(repo, "a.txt"), "one\n");
+  git("add", "."); git("commit", "-qm", "init");
+  const key = join(root, "home", ".ssh", "id");
+  await mkdir(join(root, "home", ".ssh"), { recursive: true });
+  await writeFile(key, "PRIVATE");
+  const server = createServer((socket) => { socket.on("error", () => {}); socket.end("hi"); }).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const port = (server.address() as { port: number }).port;
+  const ws = await cloneWorkspace(repo, git("rev-parse", "HEAD"), join(root, "task"));
+  const connect = (host: string) => `node -e 'require("net").connect(${port}, "${host}").on("data", () => process.exit(0)).on("error", () => process.exit(7)); setTimeout(() => process.exit(8), 3000)'`;
+  return { root, repo, key, ws, connect, done: async () => { server.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
-test("a confined command works in its workspace but cannot write outside it or its .git, read home secrets or the environment, or connect unless allowed", async () => {
-  const b = await box();
-  const server = createServer((socket) => socket.end("hi")).listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  const connect = `node -e 'require("net").connect(${(server.address() as any).port}, "127.0.0.1").on("data", () => process.exit(0)).on("error", () => process.exit(7))'`;
-  const key = join(b.root, "home", ".ssh", "id"), outside = join(b.root, "out.txt");
-  await mkdir(join(b.root, "home", ".ssh"), { recursive: true });
-  await writeFile(key, "PRIVATE");
-  process.env.FAKE_TOKEN = "secret";
+test("a workspace is the pinned checkout with its git metadata outside the tree, no remote and no hooks", async () => {
+  const f = await fixture();
   try {
-    const run = (command: string, network = false) => runConfined(command, { work: b.work, scratch: b.scratch, network }, { timeoutMs: 20_000 });
-    execFileSync("git", ["init", "-q"], { cwd: b.work });
-    assert.equal((await run("git status --short && node -e 'require(\"fs\").writeFileSync(\"a\", \"1\")' && echo x > $TMPDIR/t")).code, 0);
-    for (const command of [`echo x > ${outside}`, `cat ${key}`, "git config core.fsmonitor x", connect]) assert.notEqual((await run(command)).code, 0, command);
-    assert.equal((await run('test -z "$FAKE_TOKEN"')).code, 0);
-    assert.equal((await run(connect, true)).code, 0, "network: true connects");
-    assert.equal(existsSync(outside), false);
-  } finally { server.close(); delete process.env.FAKE_TOKEN; await b.done(); }
+    assert.equal(existsSync(join(f.ws.work, ".git")), false);
+    assert.equal(execFileSync("git", workspaceGit(f.ws, ["remote"]), { encoding: "utf8" }), "");
+    assert.equal(execFileSync("git", workspaceGit(f.ws, ["config", "core.hooksPath"]), { encoding: "utf8" }).trim(), "/dev/null");
+    assert.equal(await readFile(join(f.ws.work, "a.txt"), "utf8"), "one\n");
+  } finally { await f.done(); }
 });
 
-test("where commands cannot be confined they are refused, never run unconfined", async () => {
-  const b = await box();
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", { value: "linux" });
+test("a sandboxed command edits its workspace but cannot touch git metadata, the host's files, environment or loopback, or the network unless allowed", async () => {
+  const f = await fixture();
+  process.env.FAKE_TOKEN = "secret";
+  const offline = new Sandbox(f.ws, { network: false });
   try {
-    await assert.rejects(runConfined("touch ran", { work: b.work, scratch: b.scratch, network: false }, { timeoutMs: 5000 }), /refused, not run unconfined/);
-    assert.equal(existsSync(join(b.work, "ran")), false);
-  } finally { Object.defineProperty(process, "platform", platform); await b.done(); }
+    const ok = await offline.run("git status --short && node -e 'require(\"fs\").writeFileSync(\"b.txt\", \"2\")' && echo x > $TMPDIR/t && git status --short");
+    assert.equal(ok.code, 0, ok.output);
+    assert.match(ok.output, /\?\? b\.txt/, "git in the guest sees the change");
+    assert.equal(await readFile(join(f.ws.work, "b.txt"), "utf8"), "2", "the host sees the guest's write");
+    assert.ok(existsSync(join(f.ws.scratch, "tmp", "t")));
+    const config = await readFile(join(f.ws.gitDir, "config"), "utf8");
+    for (const command of ["git config core.fsmonitor x", "echo x > .git/hooks/post-checkout", "mkdir -p .GIT/hooks && echo x > .GIT/hooks/pre-commit && test -e .git/hooks/pre-commit", `cat ${f.key}`, `echo x > ${f.root}/out.txt`, f.connect("127.0.0.1"), "curl -sSf --max-time 8 https://registry.npmjs.org/-/ping"]) {
+      assert.notEqual((await offline.run(command)).code, 0, command);
+    }
+    assert.equal(await readFile(join(f.ws.gitDir, "config"), "utf8"), config, "the metadata is unchanged");
+    assert.equal(existsSync(join(f.root, "out.txt")), false);
+    assert.equal((await offline.run('test -z "$FAKE_TOKEN"')).code, 0);
+    assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
+  } finally { await offline.close(); delete process.env.FAKE_TOKEN; }
+  const online = new Sandbox(f.ws, { network: true });
+  try {
+    assert.equal((await online.run("curl -sSf -o /dev/null --max-time 15 https://registry.npmjs.org/-/ping")).code, 0, "network: true reaches public HTTPS");
+    assert.notEqual((await online.run(f.connect("127.0.0.1"))).code, 0, "but never the host's loopback");
+  } finally { await online.close(); await f.done(); }
+});
+
+test("a timeout or an abort kills the command's whole process group; output streams; a closed sandbox refuses commands", async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  try {
+    const chunks: string[] = [];
+    const streamed = await sandbox.run("echo one; echo two >&2; exit 3", { onData: (data) => chunks.push(data.toString()) });
+    assert.deepEqual([streamed.code, streamed.timedOut], [3, false]);
+    assert.match(chunks.join(""), /one[\s\S]*two/);
+    const started = Date.now();
+    const timed = await sandbox.run("sleep 30 & sleep 30", { timeoutMs: 500 });
+    assert.equal(timed.timedOut, true);
+    assert.ok(Date.now() - started < 10_000);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("cancelled")), 300);
+    await assert.rejects(sandbox.run("sleep 30", { signal: controller.signal }), /cancelled/);
+    assert.equal((await sandbox.run("ps -o args | grep -c '^sleep 30' || true")).output.trim(), "0", "no sleep survived");
+    await sandbox.close();
+    await assert.rejects(sandbox.run("true"), /closed/);
+  } finally { await sandbox.close(); await f.done(); }
+});
+
+test("the sandbox is available on this host; where it is not, commands are refused, never run unconfined", async () => {
+  assert.equal(await sandboxProblem(), undefined);
+  const runner = process.env.GONDOLIN_KRUN_RUNNER;
+  process.env.GONDOLIN_KRUN_RUNNER = "/nonexistent/gondolin-krun-runner";
+  try { assert.match((await sandboxProblem())!, /refused, not run unconfined/); }
+  finally { if (runner === undefined) delete process.env.GONDOLIN_KRUN_RUNNER; else process.env.GONDOLIN_KRUN_RUNNER = runner; }
 });

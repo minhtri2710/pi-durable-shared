@@ -1,64 +1,166 @@
-import { accessSync, constants, realpathSync } from "node:fs";
-import { dirname } from "node:path";
-import { type Exec, run } from "./command.ts";
+import { constants } from "node:fs";
+import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHttpHooks, ensureImageSelector, loadGuestAssets, ReadonlyProvider, RealFSProvider, VM } from "@earendil-works/gondolin";
+import { type Exec, git } from "./command.ts";
 
-export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+const IMAGE = "alpine-base:latest";
+const TAIL = 4000;
+const GUEST_WORK = "/workspace";
+/** The guest's environment: none of the host's; HOME and TMPDIR in the scratch mount; git trusts the host-owned mounts. */
+const ENV = { HOME: "/scratch/home", TMPDIR: "/scratch/tmp", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
 
-/** Why commands cannot be confined on this host, or undefined when they can. Only macOS Seatbelt confines; anything else refuses. */
-export function confinementProblem() {
-  if (process.platform !== "darwin") return `commands in an agent-edited workspace run only inside macOS sandbox-exec, which ${process.platform} does not have; they are refused, not run unconfined`;
-  try { accessSync(SANDBOX_EXEC, constants.X_OK); } catch { return `${SANDBOX_EXEC} is missing, so commands cannot be confined; they are refused, not run unconfined`; }
-  return undefined;
-}
-
-/** System locations a confined command may read; the user's home, other temp files and volumes stay unreadable. */
-const READABLE = ["/usr", "/bin", "/sbin", "/System", "/Library", "/opt", "/nix", "/private/etc", "/private/var/db", "/private/var/select", "/dev"];
 /**
- * Seatbelt profile: deny by default; read system locations, Node's install and the workspace; write only the workspace
- * (never its .git, whose config and hooks the harness's own git would run) and the per-run scratch directory; signal
- * only its own processes; no network, Apple Events, launchd or keychain.
+ * A task's files on the host: `work` the checkout the agent edits, `gitDir` its repository metadata kept outside
+ * `work` (so no path in `work`, not even a case or Unicode alias of .git, reaches it), `scratch` holding home/ and tmp/.
  */
-const PROFILE = `(version 1)
-(deny default)
-(allow process-exec process-fork)
-(allow signal (target same-sandbox))
-(allow process-info* (target same-sandbox))
-(allow sysctl-read)
-(allow file-read-metadata)
-(allow file-read* (literal "/") (literal "/private") (literal "/private/var") ${READABLE.map((path) => `(subpath "${path}")`).join(" ")} (subpath (param "NODE")) (subpath (param "WORK")) (subpath (param "SCRATCH")))
-(allow file-write* (subpath (param "WORK")) (subpath (param "SCRATCH")) (literal "/dev/null") (literal "/dev/zero") (regex #"^/dev/fd/") (regex #"^/dev/tty"))
-(deny file-write* (subpath (param "GIT")))
-(allow file-ioctl (regex #"^/dev/"))
-(allow pseudo-tty)
-(allow ipc-posix-sem ipc-posix-shm)
-(allow user-preference-read)
-(allow system-socket)
-(allow network* (local unix-socket (subpath (param "SCRATCH"))) (remote unix-socket (subpath (param "SCRATCH"))))
-(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger") (global-name "com.apple.logd") (global-name "com.apple.diagnosticd") (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent"))
-`;
-const NETWORK = `(allow network*)
-(allow mach-lookup (global-name "com.apple.dnssd.service") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.configd"))
-`;
-/** The only host variables a confined command sees; credentials in the environment never reach it. */
-const KEEP = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME"];
+export type Workspace = { work: string; gitDir: string; scratch: string };
 
-/** `work` is the clone the command runs in; `scratch` a per-run directory with home/ and tmp/ for HOME and TMPDIR. */
-export type Confinement = { work: string; scratch: string; network: boolean };
+/** Arguments that run host git on `ws` with its metadata named explicitly, so nothing in the edited tree is discovered as a repository. */
+export const workspaceGit = (ws: Workspace, args: string[]) => [`--git-dir=${ws.gitDir}`, `--work-tree=${ws.work}`, ...args];
 
-/** The sandbox-exec command, arguments and environment that confine `shell -c command` in `box.work`; throws where confinement is unavailable. */
-export function confine(command: string, box: Confinement, shell = "/bin/sh") {
-  const problem = confinementProblem();
-  if (problem) throw new Error(problem);
-  const work = realpathSync(box.work), scratch = realpathSync(box.scratch);
-  const env: NodeJS.ProcessEnv = { HOME: `${scratch}/home`, TMPDIR: `${scratch}/tmp` };
-  for (const key of KEEP) if (process.env[key] !== undefined) env[key] = process.env[key];
-  const params = { NODE: dirname(dirname(realpathSync(process.execPath))), WORK: work, SCRATCH: scratch, GIT: `${work}/.git` };
-  const args = [...Object.entries(params).flatMap(([key, value]) => ["-D", `${key}=${value}`]), "-p", PROFILE + (box.network ? NETWORK : ""), shell, "-c", command];
-  return { command: SANDBOX_EXEC, args, cwd: work, env };
+/** A fresh workspace in `dir`: `repo` checked out at `commit`, without remote, hooks or the metadata in the tree. */
+export async function cloneWorkspace(repo: string, commit: string, dir: string, signal?: AbortSignal): Promise<Workspace> {
+  const ws = { work: join(dir, "repo"), gitDir: join(dir, "repo.git"), scratch: join(dir, "scratch") };
+  await Promise.all([mkdir(join(ws.scratch, "home"), { recursive: true }), mkdir(join(ws.scratch, "tmp"), { recursive: true })]);
+  await git(dir, ["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-local", "--no-checkout", `--separate-git-dir=${ws.gitDir}`, repo, ws.work], signal);
+  await rm(join(ws.work, ".git"));
+  await git(dir, workspaceGit(ws, ["config", "core.hooksPath", "/dev/null"]), signal);
+  await git(dir, workspaceGit(ws, ["remote", "remove", "origin"]), signal);
+  await git(dir, workspaceGit(ws, ["checkout", "--quiet", "--detach", commit]), signal);
+  if ((await git(dir, workspaceGit(ws, ["rev-parse", "HEAD"]), signal)).trim() !== commit) throw new Error(`the clone is not at ${commit}`);
+  return ws;
 }
 
-/** Runs `command` with /bin/sh confined to `box` (see {@link confine}). */
-export async function runConfined(command: string, box: Confinement, options: { signal?: AbortSignal; timeoutMs: number }): Promise<Exec> {
-  const spec = confine(command, box);
-  return await run(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, ...options });
+/** The guest image with git added, built once per image build into the user's cache from the image's own package mirror. */
+let prepared: Promise<{ imagePath: string; disk: string }> | undefined;
+function guestImage() {
+  prepared ??= (async () => {
+    const image = await ensureImageSelector(IMAGE);
+    const dir = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-durable-shared", "gondolin");
+    const disk = join(dir, `${image.buildId ?? "image"}-git.raw`);
+    try { await access(disk); return { imagePath: image.assetDir, disk }; } catch {}
+    await mkdir(dir, { recursive: true });
+    const temp = await mkdtemp(join(dir, "prepare-"));
+    try {
+      const draft = join(temp, "root.raw");
+      await copyFile(loadGuestAssets(image.assetDir).rootfsPath, draft, constants.COPYFILE_FICLONE);
+      const vm = await VM.create({ sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" }, httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks, allowWebSockets: false, vfs: {}, sessionLabel: "pi-durable-shared image" });
+      try {
+        const result = await vm.exec(["/bin/sh", "-c", "apk add --no-cache git && sync"]);
+        if (result.exitCode !== 0) throw new Error(`adding git to the guest image failed: ${result.stderr.slice(-500)}`);
+      } finally { await vm.close(); }
+      await rename(draft, disk);
+      return { imagePath: image.assetDir, disk };
+    } finally { await rm(temp, { recursive: true, force: true }); }
+  })();
+  prepared.catch(() => { prepared = undefined; });
+  return prepared;
+}
+
+export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };
+
+/**
+ * One Gondolin microVM for a task's commands, booted on first use from a copy-on-write copy of the guest image. It sees
+ * only `work` (at /workspace, writable), `gitDir` (at /workspace/.git, read-only) and `scratch` (at /scratch), none of
+ * the host's environment. Its network is Gondolin's user-space stack: with `network`, public HTTP(S) only (no internal
+ * addresses, no WebSockets, no other protocols); without it, every request is refused. A process left running by one command lives on in the VM, so commands
+ * that must stay offline need a sandbox of their own. Commands run one at a time; a timeout or abort kills the command's
+ * process group. `close` ends the VM and every process in it: call it before host tools read `work`.
+ */
+export class Sandbox {
+  #vm: Promise<VM> | undefined;
+  #temp: string | undefined;
+  #queue: Promise<unknown> = Promise.resolve();
+  #ids = 0;
+  readonly workspace: Workspace;
+  readonly options: { network: boolean };
+  constructor(workspace: Workspace, options: { network: boolean }) { this.workspace = workspace; this.options = options; }
+
+  #boot() {
+    return this.#vm ??= (async () => {
+      const { imagePath, disk } = await guestImage();
+      this.#temp = await mkdtemp(join(tmpdir(), "pi-sandbox-"));
+      const root = join(this.#temp, "root.raw");
+      await copyFile(disk, root, constants.COPYFILE_FICLONE);
+      return await VM.create({
+        sandbox: { vmm: "krun", imagePath, rootDiskPath: root, rootDiskFormat: "raw", rootDiskDeleteOnClose: true },
+        // Always the user-space network stack: krun without it lets guest sockets reach the host's loopback (TSI).
+        httpHooks: createHttpHooks(this.options.network ? {} : { allowedHosts: [] }).httpHooks,
+        allowWebSockets: false,
+        dns: { mode: "synthetic" },
+        vfs: { mounts: { [GUEST_WORK]: new RealFSProvider(this.workspace.work), [`${GUEST_WORK}/.git`]: new ReadonlyProvider(new RealFSProvider(this.workspace.gitDir)), "/scratch": new RealFSProvider(this.workspace.scratch) } },
+        env: ENV,
+        sessionLabel: "pi-durable-shared sandbox",
+      });
+    })();
+  }
+
+  /** Runs `shell -c command` (/bin/sh by default) in /workspace; resolves with the exit code and the end of the output. */
+  run(command: string, options: RunOptions = {}): Promise<Exec> {
+    const task = this.#queue.then(() => this.#run(command, options));
+    this.#queue = task.catch(() => undefined);
+    return task;
+  }
+
+  async #run(command: string, { signal, timeoutMs, shell = "/bin/sh", onData }: RunOptions): Promise<Exec> {
+    signal?.throwIfAborted();
+    const vm = await this.#boot();
+    signal?.throwIfAborted();
+    const pidFile = `/tmp/.pi-sandbox-${++this.#ids}`;
+    // Monitor mode puts the command in a process group of its own, whose id the file holds for a kill.
+    const proc = vm.exec(["/bin/bash", "-c", 'set -m; "$1" -c "$2" </dev/null & echo $! > "$0"; wait $!', pidFile, shell, command], { cwd: GUEST_WORK, stdout: "pipe", stderr: "pipe" });
+    let output = "", timedOut = false, done = false, stopping: Promise<void> | undefined;
+    const stop = () => stopping ??= (async () => {
+      while (!done) {
+        await vm.exec(["/bin/sh", "-c", 'p=$(cat "$0" 2>/dev/null) && kill -9 -- "-$p"', pidFile]).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    })();
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; void stop(); }, timeoutMs);
+    const onAbort = () => void stop();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const pump = (async () => { for await (const chunk of proc.output()) { onData?.(chunk.data); output = (output + chunk.text).slice(-TAIL); } })();
+      const [result] = await Promise.all([proc, pump]);
+      done = true;
+      signal?.throwIfAborted();
+      return { code: result.exitCode, output, timedOut };
+    } finally {
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      await stopping;
+    }
+  }
+
+  /** Stops the VM and removes its disk; later commands are refused. */
+  async close() {
+    const vm = this.#vm;
+    this.#vm = Promise.reject(new Error("the sandbox is closed"));
+    this.#vm.catch(() => undefined);
+    try { await (await vm?.catch(() => undefined))?.close(); }
+    finally { if (this.#temp) await rm(this.#temp, { recursive: true, force: true }); }
+  }
+}
+
+/**
+ * Why commands cannot run sandboxed on this host, or undefined when they can: boots a throwaway VM from the guest image
+ * (built first if needed) and runs git in it. Where it fails, commands are refused, never run unconfined.
+ */
+export async function sandboxProblem(): Promise<string | undefined> {
+  const dir = await mkdtemp(join(tmpdir(), "pi-sandbox-check-"));
+  const ws = { work: join(dir, "work"), gitDir: join(dir, "git"), scratch: join(dir, "scratch") };
+  await Promise.all([mkdir(ws.work), mkdir(ws.gitDir), mkdir(ws.scratch)]);
+  const sandbox = new Sandbox(ws, { network: false });
+  try {
+    const result = await sandbox.run("git --version", { timeoutMs: 60_000 });
+    return result.code === 0 ? undefined : `the Gondolin guest cannot run git (exit ${result.code}): ${result.output.trim().slice(-300)}; commands are refused, not run unconfined`;
+  } catch (error) {
+    return `commands in an agent-edited workspace run only inside a Gondolin microVM, which cannot start here (${error instanceof Error ? error.message : String(error)}); they are refused, not run unconfined`;
+  } finally {
+    await sandbox.close().catch(() => undefined);
+    await rm(dir, { recursive: true, force: true });
+  }
 }

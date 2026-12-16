@@ -1,8 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { spawn } from "node:child_process";
 import { type BashOperations, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { confine } from "./sandbox.ts";
+import type { Sandbox } from "./sandbox.ts";
 
 /**
  * The absolute path `path` names inside `root`, refused when it leaves it: through .., an absolute or home path, or a
@@ -29,40 +28,29 @@ const BUILDERS: Record<string, (cwd: string) => ToolDefinition<any, any>> = { re
 /** The file tools {@link confinedTool} confines; it also takes `bash`. */
 export const FILE_TOOLS = Object.keys(BUILDERS);
 
-/**
- * Bash operations that run every command confined to the clone `root` and `scratch`, without network and without the
- * host environment (see sandbox.ts), in its own process group so a timeout or abort kills all of it.
- */
-function confinedBash(root: string, scratch: string): BashOperations {
+/** Bash operations that run every command in `sandbox` (see sandbox.ts), with its output streamed as it comes. */
+function sandboxBash(sandbox: Sandbox): BashOperations {
   return {
-    exec: (command, _cwd, { onData, signal, timeout }) => new Promise((resolve, reject) => {
-      if (signal?.aborted) return reject(new Error("aborted"));
-      const spec = confine(command, { work: root, scratch, network: false }, "/bin/bash");
-      const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-      let timedOut = false;
-      const kill = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
-      const timer = timeout ? setTimeout(() => { timedOut = true; kill(); }, timeout * 1000) : undefined;
-      signal?.addEventListener("abort", kill, { once: true });
-      child.stdout.on("data", onData);
-      child.stderr.on("data", onData);
-      const done = () => { clearTimeout(timer); signal?.removeEventListener("abort", kill); };
-      child.on("error", (error) => { done(); reject(error); });
-      child.on("close", (code, killed) => {
-        done();
-        if (signal?.aborted) reject(new Error("aborted"));
-        else if (timedOut) reject(new Error(`timeout:${timeout}`));
-        else resolve({ exitCode: code ?? (killed ? 128 + (({ SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[killed] ?? 1) : 1) });
-      });
-    }),
+    exec: async (command, _cwd, { onData, signal, timeout }) => {
+      try {
+        const result = await sandbox.run(command, { shell: "/bin/bash", signal, timeoutMs: timeout ? timeout * 1000 : undefined, onData });
+        if (result.timedOut) throw new Error(`timeout:${timeout}`);
+        return { exitCode: result.code };
+      } catch (error) {
+        if (signal?.aborted) throw new Error("aborted");
+        throw error;
+      }
+    },
   };
 }
 
 /**
- * Pi's own tool `name` for the clone `root`: a file tool with every path it is given confined to `root` first, or bash
- * with every command confined to `root` and `scratch`.
+ * Pi's own tool `name` for `sandbox`'s workspace: a file tool with every path it is given confined to the checkout first,
+ * or bash with every command run in the sandbox.
  */
-export function confinedTool(name: string, root: string, scratch: string): ToolDefinition<any, any> {
-  if (name === "bash") return createBashToolDefinition(root, { operations: confinedBash(root, scratch), exposeSessionEnvironment: false });
+export function confinedTool(name: string, sandbox: Sandbox): ToolDefinition<any, any> {
+  const root = sandbox.workspace.work;
+  if (name === "bash") return createBashToolDefinition(root, { operations: sandboxBash(sandbox), exposeSessionEnvironment: false });
   const build = BUILDERS[name];
   if (!build) throw new Error(`no file tool ${name}`);
   const tool = build(root);
