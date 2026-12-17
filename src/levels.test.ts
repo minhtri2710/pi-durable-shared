@@ -15,7 +15,7 @@ const registry = (known: string[], authenticated: string[]) => ({
 }) as never;
 
 test("parseLevels keeps valid entries and names the bad value", () => {
-  assert.deepEqual(parseLevels({ hard: [{ model: "a/b", thinking: "high" }, { model: "c/d" }] }, "f"), { hard: [{ model: "a/b", thinking: "high" }, { model: "c/d" }] });
+  assert.deepEqual(parseLevels({ hard: [{ model: "a/b", thinking: "high", max: 2 }, { model: "c/d" }] }, "f"), { hard: [{ model: "a/b", thinking: "high", max: 2 }, { model: "c/d" }] });
   assert.deepEqual(parseLevels(undefined, "f"), {});
   for (const [raw, message] of [
     [[], /levels in f must be an object/],
@@ -25,6 +25,7 @@ test("parseLevels keeps valid entries and names the bad value", () => {
     [{ easy: [{ model: "ab" }] }, /model must be "provider\/id"/],
     [{ easy: [{ model: "a/b c" }] }, /model must be "provider\/id"/],
     [{ easy: [{ model: "a/b", thinking: "huge" }] }, /thinking must be one of/],
+    ...[0, -1, 1.5, "2", null].map((max) => [{ easy: [{ model: "a/b", max }] }, /levels.easy\[0\] in f max must be a positive integer/] as const),
   ] as const) assert.throws(() => parseLevels(raw, "f"), message);
 });
 
@@ -113,6 +114,28 @@ test("resolveLevel spreads picks over a level by load: least busy first, ties in
     demoteModel("p/a");
     assert.deepEqual([pick(), pick(), pick()], ["p/c", "p/c", "p/c"], "p/c until its load reaches p/b's, while the idle demoted p/a waits");
     assert.equal(pick(), "p/b", "tied at three, configured order decides");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("a model at its max is passed over for less loaded or busier uncapped ones, and still picked when every model is full", () => {
+  const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
+  const levels = { hard: [{ model: "p/a", max: 2 }, { model: "p/b" }, { model: "p/c", max: 1 }] };
+  const pick = () => resolveLevel(reg, "hard", levels)?.spec;
+  resetDemotedModels(); resetModelLoad();
+  try {
+    markModelBusy("main", "p/a");
+    markModelBusy("w1", "p/a");
+    for (const key of ["w2", "w3", "w4"]) markModelBusy(key, "p/b");
+    assert.equal(pick(), "p/c", "p/a is at its max of two, its main-session conversation included");
+    assert.deepEqual([pick(), pick()], ["p/b", "p/b"], "p/c is full now, so the uncapped p/b takes picks though busier than p/a");
+    clearModelBusy("w1");
+    assert.equal(pick(), "p/a", "below its max again, p/a is the least busy");
+    const capped = { hard: [{ model: "p/a", max: 1 }, { model: "p/c", max: 1 }] };
+    resetModelLoad();
+    markModelBusy("x1", "p/a"); markModelBusy("x2", "p/a"); markModelBusy("x3", "p/c");
+    assert.equal(resolveLevel(reg, "hard", capped)?.spec, "p/c", "every model full: the least busy one, never no model");
+    demoteModel("p/c");
+    assert.equal(resolveLevel(reg, "hard", capped)?.spec, "p/a", "a model in cooldown still ranks after a full one");
   } finally { resetDemotedModels(); resetModelLoad(); }
 });
 

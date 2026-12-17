@@ -8,14 +8,15 @@ import { processState } from "./process-state.ts";
 
 export const TASK_LEVELS = ["easy", "medium", "hard"] as const;
 export type TaskLevel = (typeof TASK_LEVELS)[number];
-export type LevelEntry = { model: string; thinking?: ModelThinkingLevel };
+/** `max`: how many conversations may run on the model before picks prefer the level's other models; never a hard stop. */
+export type LevelEntry = { model: string; thinking?: ModelThinkingLevel; max?: number };
 /** Each level's models in order of preference; a level that is not set has no preset. */
 export type LevelsConfig = Partial<Record<TaskLevel, LevelEntry[]>>;
 export type ResolvedLevel = { provider: string; modelId: string; spec: string; thinking?: ModelThinkingLevel };
 
 const THINKING: readonly string[] = MODEL_THINKING_LEVELS;
 
-/** The `levels` value of `file` checked: keys easy|medium|hard, each an array of { model: "provider/id", thinking? }. Anything else throws and names the file. */
+/** The `levels` value of `file` checked: keys easy|medium|hard, each an array of { model: "provider/id", thinking?, max? }. Anything else throws and names the file. */
 export function parseLevels(raw: unknown, file: string): LevelsConfig {
   if (raw === undefined) return {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`levels in ${file} must be an object`);
@@ -26,10 +27,11 @@ export function parseLevels(raw: unknown, file: string): LevelsConfig {
     result[level as TaskLevel] = entries.map((entry, index) => {
       const where = `levels.${level}[${index}] in ${file}`;
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`${where} must be an object`);
-      const { model, thinking } = entry as { model?: unknown; thinking?: unknown };
+      const { model, thinking, max } = entry as { model?: unknown; thinking?: unknown; max?: unknown };
       if (typeof model !== "string" || /\s/.test(model) || !parseModel(model)) throw new Error(`${where} model must be "provider/id"`);
       if (thinking !== undefined && (typeof thinking !== "string" || !THINKING.includes(thinking))) throw new Error(`${where} thinking must be one of ${MODEL_THINKING_LEVELS.join(", ")}`);
-      return { model, ...(thinking !== undefined ? { thinking: thinking as ModelThinkingLevel } : {}) };
+      if (max !== undefined && (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1)) throw new Error(`${where} max must be a positive integer`);
+      return { model, ...(thinking !== undefined ? { thinking: thinking as ModelThinkingLevel } : {}), ...(max !== undefined ? { max } : {}) };
     });
   }
   return result;
@@ -120,12 +122,18 @@ export function modelLoad(now = Date.now()): Map<string, number> {
   return counts;
 }
 
-/** Entries with models in cooldown last (most recently demoted last), then the least busy first, then in configured order. */
+/**
+ * Entries with models in cooldown last (most recently demoted last), then models whose load reached their `max`, then the
+ * least busy first, then in configured order. A full model is still picked when every other one is full too or unusable.
+ */
 function orderedEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
   const busy = modelLoad(now);
   return entries
-    .map((entry, index) => ({ entry, index, rank: cooldownRank(entry.model, now), busy: busy.get(entry.model) ?? 0 }))
-    .sort((a, b) => a.rank - b.rank || a.busy - b.busy || a.index - b.index)
+    .map((entry, index) => {
+      const load = busy.get(entry.model) ?? 0;
+      return { entry, index, rank: cooldownRank(entry.model, now), full: entry.max !== undefined && load >= entry.max ? 1 : 0, busy: load };
+    })
+    .sort((a, b) => a.rank - b.rank || a.full - b.full || a.busy - b.busy || a.index - b.index)
     .map((item) => item.entry);
 }
 
@@ -137,7 +145,7 @@ function picked(usable: ResolvedLevel): ResolvedLevel {
 
 /**
  * The least busy model of `level` that the registry knows and has auth for (models demoted after a transient error last,
- * ties in configured order), or undefined when the level is unset or none is usable. The pick counts as load for a while.
+ * then models at their `max`, ties in configured order), or undefined when the level is unset or none is usable. The pick counts as load for a while.
  */
 export function resolveLevel(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, level: TaskLevel | undefined, levels: LevelsConfig = readLevels()): ResolvedLevel | undefined {
   if (!level) return undefined;
