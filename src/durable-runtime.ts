@@ -16,8 +16,9 @@ import { MCP_PREFIX, WORKER_EXTENSION_PREFIX, workerExtensions } from "./worker-
 import { armWorkerRequest, cancelWorkerWarmingForOwner, noteWorkerRequest, settleWorkerConversation, stopWorkerWarming, takeWorkerWarmUsage } from "./worker-warming.ts";
 
 // `settling` keys are the host package's id type: swarm's submission ids, teamwork's workflow ids.
-export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string | number> };
-type CachedRuntime = DurableRuntime & { sessionId: string; releaseLock: () => Promise<void>; persistent: boolean; telemetry?: SessionTelemetry };
+/** `sessionId` is the Pi session that owns the runtime and delegated its workers. */
+export type DurableRuntime = { harness: DurableHarness; registry: Registry; models: MutableModels; settling: Set<string | number>; sessionId: string };
+type CachedRuntime = DurableRuntime & { releaseLock: () => Promise<void>; persistent: boolean; telemetry?: SessionTelemetry };
 // Opens and closes in flight, process-wide like the runtimes, so an instance started by /reload sees them too.
 const pending = processState("pi-durable-extension.opening", () => new Map<string, Promise<CachedRuntime>>());
 const closing = processState("pi-durable-extension.closing", () => new Map<string, Promise<void>>());

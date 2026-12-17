@@ -58,18 +58,33 @@ function usableEntry(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">
   return parsed && model && registry.hasConfiguredAuth(model) ? { ...parsed, spec: entry.model, ...(entry.thinking ? { thinking: entry.thinking } : {}) } : undefined;
 }
 
-// Process-wide, so a /reload and every copy of this package share demotions.
-const demoted = processState("pi-durable-shared.demoted-models", () => ({ seq: 0, order: new Map<string, number>() }));
+/** How long a model that failed with a temporary error stays behind the others of its levels. */
+export const MODEL_COOLDOWN_MS = 30 * 60_000;
+// Process-wide, so a /reload and every copy of this package share cooldowns. Its own key: older copies of this package
+// keep a demotion map of another shape under "pi-durable-shared.demoted-models".
+const demoted = processState("pi-durable-shared.model-cooldown", () => ({ seq: 0, order: new Map<string, { seq: number; until: number }>() }));
 
-/** Moves `spec` (`provider/id`) to the end of any level that lists it, process-wide, so later picks try the other models first without touching the config file. */
-export function demoteModel(spec: string): void {
-  demoted.order.set(spec, ++demoted.seq);
+/**
+ * Moves `spec` (`provider/id`) behind the other models of any level that lists it, process-wide and for
+ * MODEL_COOLDOWN_MS, so picks try the others first without touching the config file; then it ranks as before.
+ */
+export function demoteModel(spec: string, now = Date.now()): void {
+  demoted.order.set(spec, { seq: ++demoted.seq, until: now + MODEL_COOLDOWN_MS });
 }
 
-/** Clears every model demotion in this process. */
+/** Clears every model cooldown in this process. */
 export function resetDemotedModels(): void {
   demoted.order.clear();
   demoted.seq = 0;
+}
+
+/** The cooldown rank of `spec` now: 0 when it is not cooling down, else its demotion order (the latest highest). */
+function cooldownRank(spec: string, now: number): number {
+  const entry = demoted.order.get(spec);
+  if (!entry) return 0;
+  if (entry.until > now) return entry.seq;
+  demoted.order.delete(spec);
+  return 0;
 }
 
 /** A conversation that sent no request for this long no longer counts as load: a cancelled or crashed worker cannot hold it. */
@@ -105,11 +120,11 @@ export function modelLoad(now = Date.now()): Map<string, number> {
   return counts;
 }
 
-/** Entries with demoted models last (most recently demoted last), then the least busy first, then in configured order. */
+/** Entries with models in cooldown last (most recently demoted last), then the least busy first, then in configured order. */
 function orderedEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
   const busy = modelLoad(now);
   return entries
-    .map((entry, index) => ({ entry, index, rank: demoted.order.get(entry.model) ?? 0, busy: busy.get(entry.model) ?? 0 }))
+    .map((entry, index) => ({ entry, index, rank: cooldownRank(entry.model, now), busy: busy.get(entry.model) ?? 0 }))
     .sort((a, b) => a.rank - b.rank || a.busy - b.busy || a.index - b.index)
     .map((item) => item.entry);
 }
@@ -161,6 +176,32 @@ export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<Mod
     if (usable) return picked(usable);
   }
   return undefined;
+}
+
+/** A model switch after a temporary error: who switched, for which session, from what, to what (none when no model is left), and why. */
+export type ModelFallback = { sessionId: string; worker: string; from: string; to?: string; reason: string; tried?: readonly string[] };
+// Process-wide, so the extension that owns the session (pi-utils) hears the switches of every package copy's workers.
+const fallbacks = processState("pi-durable-shared.model-fallbacks", () => new Set<(event: ModelFallback) => void>());
+
+/** Calls `listener` with every reported model switch in this process; returns the function that stops it. */
+export function onModelFallback(listener: (event: ModelFallback) => void): () => void {
+  fallbacks.add(listener);
+  return () => { fallbacks.delete(listener); };
+}
+
+/** Tells the listeners that `event.worker` of session `event.sessionId` moved off a model. A listener that throws never stops the switch. */
+export function reportModelFallback(event: ModelFallback): void {
+  for (const listener of [...fallbacks]) {
+    try { listener(event); } catch { /* A broken listener does not undo or stop the switch. */ }
+  }
+}
+
+const clipLine = (text: string, max: number) => { const line = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
+/** The one-line note a session keeps of a model switch. */
+export function formatModelFallback(event: ModelFallback): string {
+  const head = `[model fallback] ${clipLine(event.worker, 80)}: ${event.from} failed (${clipLine(event.reason, 200) || "temporary error"})`;
+  if (event.to) return `${head}; continuing on ${event.to}. ${event.from} is skipped for ${MODEL_COOLDOWN_MS / 60_000} minutes.`;
+  return `${head}; no other model of its levels is left${event.tried?.length ? ` (tried ${event.tried.join(", ")})` : ""}.`;
 }
 
 /** The configured levels as a prompt section, or undefined when none has a model, so an unset config costs no tokens. */

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { clearModelBusy, demoteModel, fallbackModel, formatLevelsPrompt, isTransientModelError, markModelBusy, MODEL_LOAD_TTL_MS, modelLoad, parseLevels, readLevels, registerLevelsProvider, resetDemotedModels, resetModelLoad, resolveLevel } from "./levels.ts";
+import { clearModelBusy, demoteModel, fallbackModel, formatLevelsPrompt, formatModelFallback, isTransientModelError, markModelBusy, MODEL_COOLDOWN_MS, MODEL_LOAD_TTL_MS, modelLoad, onModelFallback, parseLevels, reportModelFallback, readLevels, registerLevelsProvider, resetDemotedModels, resetModelLoad, resolveLevel } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
@@ -156,6 +156,43 @@ test("today's skim case: the main session runs on astra and three hard tasks sta
     assert.ok(Object.values(before.load).every((n) => n <= 2), "four conversations over three models: none holds more than two");
     assert.deepEqual(before.load, { [astra]: 2, [opus]: 1, [neon]: 1 }, "astra gets a worker only once every model is as busy");
   } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("a demoted model is skipped for the cooldown, then ranks by load and configured order again", (t) => {
+  const reg = registry(["p/a", "p/b"], ["p/a", "p/b"]);
+  const levels = { hard: [{ model: "p/a" }, { model: "p/b" }] };
+  const pick = () => { resetModelLoad(); return resolveLevel(reg, "hard", levels)?.spec; };
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  resetDemotedModels();
+  try {
+    demoteModel("p/a");
+    assert.equal(pick(), "p/b");
+    t.mock.timers.tick(MODEL_COOLDOWN_MS - 1);
+    assert.equal(pick(), "p/b", "still cooling down");
+    t.mock.timers.tick(1);
+    assert.equal(pick(), "p/a", "after the cooldown the configured order is back");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("a reported model switch reaches every listener until it unsubscribes, and a throwing listener stops neither the others nor the report", () => {
+  const seen: string[] = [];
+  const offBroken = onModelFallback(() => { throw new Error("broken"); });
+  const off = onModelFallback((event) => seen.push(`${event.sessionId} ${event.worker} ${event.from}>${event.to ?? "none"}`));
+  try {
+    reportModelFallback({ sessionId: "s1", worker: "swarm builder-1", from: "p/a", to: "p/b", reason: "429" });
+    off();
+    reportModelFallback({ sessionId: "s1", worker: "main session", from: "p/b", reason: "429" });
+    assert.deepEqual(seen, ["s1 swarm builder-1 p/a>p/b"]);
+  } finally { off(); offBroken(); }
+});
+
+test("formatModelFallback names the worker, both models, a clipped reason and the cooldown, or what was tried when none is left", () => {
+  assert.equal(formatModelFallback({ sessionId: "s", worker: "teamwork task 2 (worker)", from: "p/astra", to: "p/opus", reason: "429 model_cooldown:\n  all credentials are cooling down" }),
+    "[model fallback] teamwork task 2 (worker): p/astra failed (429 model_cooldown: all credentials are cooling down); continuing on p/opus. p/astra is skipped for 30 minutes.");
+  assert.equal(formatModelFallback({ sessionId: "s", worker: "main session", from: "p/opus", reason: "", tried: ["p/astra", "p/opus"] }),
+    "[model fallback] main session: p/opus failed (temporary error); no other model of its levels is left (tried p/astra, p/opus).");
+  const long = formatModelFallback({ sessionId: "s", worker: "w", from: "p/a", to: "p/b", reason: "x".repeat(500) });
+  assert.match(long, /\(x{199}…\)/, "the reason is clipped to one short line");
 });
 
 test("fallbackModel prefers the least busy model of the failed model's levels", () => {
