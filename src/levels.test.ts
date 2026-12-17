@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { demoteModel, fallbackModel, formatLevelsPrompt, isTransientModelError, parseLevels, readLevels, registerLevelsProvider, resetDemotedModels, resolveLevel } from "./levels.ts";
+import { clearModelBusy, demoteModel, fallbackModel, formatLevelsPrompt, isTransientModelError, markModelBusy, MODEL_LOAD_TTL_MS, modelLoad, parseLevels, readLevels, registerLevelsProvider, resetDemotedModels, resetModelLoad, resolveLevel } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
@@ -56,8 +56,8 @@ test("formatLevelsPrompt lists configured levels in order and is undefined when 
   assert.equal(formatLevelsPrompt({}), undefined);
   assert.equal(formatLevelsPrompt({ easy: [] }), undefined);
   const text = formatLevelsPrompt({ medium: [{ model: "c/d" }], hard: [{ model: "a/b", thinking: "high" }, { model: "e/f" }] })!;
-  assert.match(text, /\n- medium: c\/d\n- hard: a\/b \(high\), e\/f$/);
-  assert.doesNotMatch(text, /easy/);
+  assert.match(text, /least busy available model[^\n]*\n- medium: c\/d\n- hard: a\/b \(high\), e\/f\nPick the lowest level that fits: easy for [^\n]*; medium for [^\n]*; hard for [^\n]*\. A worker starts without this session's context[^\n]*$/);
+  assert.doesNotMatch(text, /\n- easy/);
 });
 
 test("isTransientModelError: a model error that waiting or another model can get past is transient; an abort, auth or bad request is not", () => {
@@ -83,14 +83,87 @@ test("fallbackModel takes the next usable model of the levels listing the curren
 test("demoteModel and fallbackModel push a rate-limited model to the end of its levels without losing rotation when all are demoted", () => {
   const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
   const levels = { medium: [{ model: "p/a" }, { model: "p/b" }, { model: "p/c" }] };
+  // Every model idle at each pick, so only demotion orders them.
+  const resolve = () => { resetModelLoad(); return resolveLevel(reg, "medium", levels)?.spec; };
+  const fallback = (modelId: string) => { resetModelLoad(); return fallbackModel(levels, reg, { provider: "p", modelId }, [])?.spec; };
   resetDemotedModels();
   try {
-    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/a");
-    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [])?.spec, "p/b");
-    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/b", "p/a is now at the end");
-    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "b" }, [])?.spec, "p/c");
-    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/c", "order is now [p/c, p/a, p/b]");
+    assert.equal(resolve(), "p/a");
+    assert.equal(fallback("a"), "p/b");
+    assert.equal(resolve(), "p/b", "p/a is now at the end");
+    assert.equal(fallback("b"), "p/c");
+    assert.equal(resolve(), "p/c", "order is now [p/c, p/a, p/b]");
     demoteModel("p/c");
-    assert.equal(resolveLevel(reg, "medium", levels)?.spec, "p/a", "all demoted rotates back to the earliest demoted model");
-  } finally { resetDemotedModels(); }
+    assert.equal(resolve(), "p/a", "all demoted rotates back to the earliest demoted model");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("resolveLevel spreads picks over a level by load: least busy first, ties in configured order, demoted models still last", () => {
+  const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
+  const levels = { hard: [{ model: "p/a" }, { model: "p/b" }, { model: "p/c" }] };
+  const pick = () => resolveLevel(reg, "hard", levels)?.spec;
+  resetDemotedModels(); resetModelLoad();
+  try {
+    assert.deepEqual([pick(), pick(), pick(), pick()], ["p/a", "p/b", "p/c", "p/a"], "picks made together spread, then wrap in configured order");
+    resetModelLoad();
+    markModelBusy("main", "p/a");
+    assert.equal(pick(), "p/b", "a model the main session runs on is avoided");
+    resetModelLoad();
+    for (const key of ["w1", "w2", "w3"]) markModelBusy(key, "p/b");
+    demoteModel("p/a");
+    assert.deepEqual([pick(), pick(), pick()], ["p/c", "p/c", "p/c"], "p/c until its load reaches p/b's, while the idle demoted p/a waits");
+    assert.equal(pick(), "p/b", "tied at three, configured order decides");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("load ends when cleared or after its TTL, and a conversation's first request takes over the pick made for it", () => {
+  resetModelLoad();
+  try {
+    const now = Date.now();
+    markModelBusy("w1", "p/a", MODEL_LOAD_TTL_MS, now);
+    markModelBusy("w2", "p/b", 1000, now);
+    assert.deepEqual([...modelLoad(now)], [["p/a", 1], ["p/b", 1]]);
+    assert.deepEqual([...modelLoad(now + 1000)], [["p/a", 1]], "the TTL passed: a cancelled or crashed worker stops counting");
+    clearModelBusy("w1");
+    assert.equal(modelLoad(now).size, 0);
+    const reg = registry(["p/a", "p/b"], ["p/a", "p/b"]);
+    assert.equal(resolveLevel(reg, "hard", { hard: [{ model: "p/a" }, { model: "p/b" }] })?.spec, "p/a");
+    markModelBusy("worker", "p/a");
+    markModelBusy("worker", "p/a");
+    assert.deepEqual([...modelLoad()], [["p/a", 1]], "the pick and its worker's requests count once");
+  } finally { resetModelLoad(); }
+});
+
+test("today's skim case: the main session runs on astra and three hard tasks start together; the picks spread and astra waits for its turn", () => {
+  const astra = "cliproxyapi/gpt-6.3-astra", opus = "claude-code/claude-opus-5-5", neon = "cliproxyapi/devin/gemini-4-neon";
+  const reg = registry([astra, opus, neon], [astra, opus, neon]);
+  const hard = (...models: string[]) => ({ hard: models.map((model) => ({ model })) });
+  const run = (levels: ReturnType<typeof hard>) => {
+    resetModelLoad();
+    markModelBusy("main:skim", astra);
+    const picks = [1, 2, 3].map(() => resolveLevel(reg, "hard", levels)!.spec);
+    // Each worker's first request takes over the pick made for it: the load stays one per conversation.
+    picks.forEach((model, i) => markModelBusy("worker:" + i, model));
+    return { picks, load: Object.fromEntries(modelLoad()) };
+  };
+  resetDemotedModels();
+  try {
+    const now = run(hard(opus, astra, neon));
+    assert.deepEqual(now.picks, [opus, neon, opus], "astra, busy with the main session, gets none of them");
+    assert.deepEqual(now.load, { [astra]: 1, [opus]: 2, [neon]: 1 });
+    const before = run(hard(astra, opus, neon));
+    assert.deepEqual(before.picks.slice(0, 2).sort(), [neon, opus].sort(), "with astra first, the idle models still go first");
+    assert.ok(Object.values(before.load).every((n) => n <= 2), "four conversations over three models: none holds more than two");
+    assert.deepEqual(before.load, { [astra]: 2, [opus]: 1, [neon]: 1 }, "astra gets a worker only once every model is as busy");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("fallbackModel prefers the least busy model of the failed model's levels", () => {
+  const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
+  const levels = { hard: [{ model: "p/a" }, { model: "p/b" }, { model: "p/c" }] };
+  resetDemotedModels(); resetModelLoad();
+  try {
+    markModelBusy("w1", "p/b");
+    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [])?.spec, "p/c");
+  } finally { resetDemotedModels(); resetModelLoad(); }
 });

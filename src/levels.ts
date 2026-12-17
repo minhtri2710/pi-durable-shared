@@ -72,21 +72,63 @@ export function resetDemotedModels(): void {
   demoted.seq = 0;
 }
 
-/** Entries in configured order, with demoted models moved to the end (most recently demoted last). */
-function orderedEntries(entries: readonly LevelEntry[]): LevelEntry[] {
-  if (!demoted.order.size) return [...entries];
+/** A conversation that sent no request for this long no longer counts as load: a cancelled or crashed worker cannot hold it. */
+export const MODEL_LOAD_TTL_MS = 15 * 60_000;
+/** A pick counts as load until its conversation's first request takes over, or for this long. */
+export const MODEL_PICK_TTL_MS = 2 * 60_000;
+// Process-wide, so a /reload and every copy of this package count the same conversations: key -> model and expiry.
+const PICK = "pick:";
+const load = processState("pi-durable-shared.model-load", () => ({ seq: 0, busy: new Map<string, { model: string; until: number }>() }));
+
+/** Counts `key` (one conversation: a worker's, or the main session's) as running on `model` (`provider/id`) until `clearModelBusy` or the TTL. */
+export function markModelBusy(key: string, model: string, ttlMs = MODEL_LOAD_TTL_MS, now = Date.now()): void {
+  if (!key.startsWith(PICK) && load.busy.get(key)?.model !== model) {
+    // A conversation newly on `model` is most likely the one its oldest pending pick was made for: it takes that pick's place.
+    for (const [other, entry] of load.busy) if (other.startsWith(PICK) && entry.model === model) { load.busy.delete(other); break; }
+  }
+  load.busy.set(key, { model, until: now + ttlMs });
+}
+export function clearModelBusy(key: string): void {
+  load.busy.delete(key);
+}
+/** Clears every counted conversation and pick in this process. */
+export function resetModelLoad(): void {
+  load.busy.clear();
+}
+/** How many live conversations and picks count on each model now; expired ones are dropped. */
+export function modelLoad(now = Date.now()): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const [key, { model, until }] of load.busy) {
+    if (until <= now) load.busy.delete(key);
+    else counts.set(model, (counts.get(model) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Entries with demoted models last (most recently demoted last), then the least busy first, then in configured order. */
+function orderedEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
+  const busy = modelLoad(now);
   return entries
-    .map((entry, index) => ({ entry, index, rank: demoted.order.get(entry.model) ?? 0 }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry, index) => ({ entry, index, rank: demoted.order.get(entry.model) ?? 0, busy: busy.get(entry.model) ?? 0 }))
+    .sort((a, b) => a.rank - b.rank || a.busy - b.busy || a.index - b.index)
     .map((item) => item.entry);
 }
 
-/** The first model of `level` that the registry knows and has auth for (preferring models not demoted after a transient error), or undefined when the level is unset or none is usable. */
+/** Counts a pick until its conversation's requests take over, so picks made together before any request spread too. */
+function picked(usable: ResolvedLevel): ResolvedLevel {
+  markModelBusy(PICK + ++load.seq, usable.spec, MODEL_PICK_TTL_MS);
+  return usable;
+}
+
+/**
+ * The least busy model of `level` that the registry knows and has auth for (models demoted after a transient error last,
+ * ties in configured order), or undefined when the level is unset or none is usable. The pick counts as load for a while.
+ */
 export function resolveLevel(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, level: TaskLevel | undefined, levels: LevelsConfig = readLevels()): ResolvedLevel | undefined {
   if (!level) return undefined;
   for (const entry of orderedEntries(levels[level] ?? [])) {
     const usable = usableEntry(registry, entry);
-    if (usable) return usable;
+    if (usable) return picked(usable);
   }
   return undefined;
 }
@@ -105,7 +147,7 @@ export function isTransientModelError(reason: string, detail?: JsonValue) {
 }
 /**
  * The next model to run on after `current` failed: demotes `current` to the end of its levels for later picks, then
- * returns the first usable model (known, with auth, preferring non-demoted ones) of the levels that list `current`,
+ * returns the least busy usable model (known, with auth, preferring non-demoted ones) of the levels that list `current`,
  * skipping `current` and `attempted`; undefined when `current` is in no level or none is left.
  */
 export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[]): ResolvedLevel | undefined {
@@ -116,7 +158,7 @@ export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<Mod
   for (const entry of orderedEntries(candidates)) {
     if (entry.model === spec || attempted.includes(entry.model)) continue;
     const usable = usableEntry(registry, entry);
-    if (usable) return usable;
+    if (usable) return picked(usable);
   }
   return undefined;
 }
@@ -124,5 +166,9 @@ export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<Mod
 /** The configured levels as a prompt section, or undefined when none has a model, so an unset config costs no tokens. */
 export function formatLevelsPrompt(levels: LevelsConfig): string | undefined {
   const lines = TASK_LEVELS.filter((level) => levels[level]?.length).map((level) => `- ${level}: ${levels[level]!.map((entry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model).join(", ")}`);
-  return lines.length ? `Task difficulty levels (pass level to a delegation tool to use the first available model of that level, or pick one of its models yourself; unset levels use the default):\n${lines.join("\n")}` : undefined;
+  return lines.length ? [
+    "Task difficulty levels (pass level to a delegation tool to use the least busy available model of that level, or pick one of its models yourself; unset levels use the default):",
+    ...lines,
+    "Pick the lowest level that fits: easy for lookups, reading and mechanical edits; medium for a bounded change with clear checks; hard for design, refactors across modules and hard debugging. A worker starts without this session's context and loads it again, so work this session already holds the context for is cheaper done here.",
+  ].join("\n") : undefined;
 }

@@ -7,6 +7,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { clearModelBusy, markModelBusy } from "./levels.ts";
 import { onWorkerMcpChange, setWorkerMcpAuthResolver, workerMcpExtensions } from "./mcp-tools.ts";
 import { processState } from "./process-state.ts";
 import { readDescription } from "./read-description.ts";
@@ -33,6 +34,7 @@ const UsageWatermarkDoc = defineDoc<{ reported: Record<string, JsonRepresentatio
 const runtimes = () => processState("pi-durable-extension.runtimes", () => new Map<string, CachedRuntime>());
 
 /** The conversation's provider sessionId, the key its requests are warmed under. */
+const LOAD_KEY = "worker:";
 async function providerSessionId(api: HookApi, context: Context) {
   return (await api.snapshot(ProviderDoc, api.conversationId, context))?.sessionId;
 }
@@ -41,6 +43,8 @@ async function providerSessionId(api: HookApi, context: Context) {
  * Feeds worker-warming the signals of the conversations that select it (every one that keeps the default selection): each
  * request is armed for warming, a finished or failed run settles it, and a compaction stops it, since the summarized
  * prefix the cache entry holds is gone. A conversation that does not select it is never warmed.
+ * It also counts each worker conversation as load on its model (levels.ts) from its requests until its run ends or fails,
+ * so a level's next pick goes to a less busy model.
  */
 const WarmingExtension = defineExtension({
   name: "pi.shared.warming",
@@ -51,14 +55,19 @@ const WarmingExtension = defineExtension({
         if (sessionId) armWorkerRequest(sessionId);
         return undefined;
       },
+      beforeProviderRequest: async (request, api, context) => {
+        const sessionId = await providerSessionId(api, context);
+        if (sessionId) markModelBusy(LOAD_KEY + sessionId, `${request.model.provider}/${request.model.id}`);
+        return undefined;
+      },
       afterResponse: async (message, api, context) => {
         if (message.stopReason !== "error" && message.stopReason !== "aborted") return;
         const sessionId = await providerSessionId(api, context);
-        if (sessionId) settleWorkerConversation(sessionId);
+        if (sessionId) { settleWorkerConversation(sessionId); clearModelBusy(LOAD_KEY + sessionId); }
       },
       afterRun: async (_run, api, context) => {
         const sessionId = await providerSessionId(api, context);
-        if (sessionId) settleWorkerConversation(sessionId);
+        if (sessionId) { settleWorkerConversation(sessionId); clearModelBusy(LOAD_KEY + sessionId); }
         return undefined;
       },
     }),

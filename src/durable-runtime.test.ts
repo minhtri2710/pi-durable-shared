@@ -10,6 +10,7 @@ import { CompactionTask, defineDoc, defineExtension, Harness, hook, ProviderDoc,
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { closeDurableRuntime, flushDurableUsage, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
 import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts";
+import { modelLoad, resetModelLoad } from "./levels.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { registerWorkerExtension } from "./worker-extensions.ts";
 import { processState } from "./process-state.ts";
@@ -249,6 +250,27 @@ async function warmWorker(t: TestContext, replies: string[] = [], extensions: Ex
   const sessionId = (await runtime.harness.snapshot(ProviderDoc, worker.id, BACKGROUND_CONTEXT))!.sessionId;
   return { ctx, runtime, registry, worker, sessionId };
 }
+
+test("a worker counts as load on its model while its run makes requests, and stops counting when the run ends", async (t) => {
+  resetModelLoad();
+  t.after(resetModelLoad);
+  const { registry, worker } = await warmWorker(t);
+  const during: number[] = [];
+  const stream = registry.streamSimple.bind(registry);
+  // A real provider builds its request body through onPayload, where pi-durable runs beforeProviderRequest.
+  registry.streamSimple = (model, context, options) => {
+    const out = createAssistantMessageEventStream();
+    void (async () => {
+      await options?.onPayload?.({}, model);
+      during.push(modelLoad().get("warm/warm-model") ?? 0);
+      for await (const event of stream(model, context, options)) out.push(event);
+    })();
+    return out;
+  };
+  await run(worker, "go");
+  assert.deepEqual(during, [1], "counted once while its request ran");
+  assert.equal(modelLoad().get("warm/warm-model"), undefined, "released after the run");
+});
 
 test("a worker request is warmed under its provider sessionId, and the finished run settles it to idle", async (t) => {
   const { registry, worker, sessionId } = await warmWorker(t);
