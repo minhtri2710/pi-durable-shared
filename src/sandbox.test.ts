@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "./sandbox.ts";
 
+/** These tests boot a microVM, which cannot nest: inside the sandbox's own guest (marked by the variable only it sets) they skip. */
+const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
+
 /** A repository with one commit, a fake home with a secret next to it, and a listener on the host's loopback. */
 async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "sandbox-")));
@@ -38,16 +41,17 @@ test("a workspace is the pinned checkout with its git metadata outside the tree,
   } finally { await f.done(); }
 });
 
-test("a sandboxed command edits its workspace but cannot touch git metadata, the host's files, environment or loopback, or the network unless allowed", async () => {
+test("a sandboxed command edits its workspace but cannot touch git metadata, the host's files, environment or loopback, or the network unless allowed", vm, async () => {
   const f = await fixture();
   process.env.FAKE_TOKEN = "secret";
   const offline = new Sandbox(f.ws, { network: false });
   try {
-    const ok = await offline.run("git status --short && node -e 'require(\"fs\").writeFileSync(\"b.txt\", \"2\")' && echo x > $TMPDIR/t && git status --short");
+    const ok = await offline.run("rg --version && fd --version && git status --short && node -e 'require(\"fs\").writeFileSync(\"b.txt\", \"2\")' && echo x > $TMPDIR/t && touch -t 202001010000 $TMPDIR/t && test \"$(stat -c %Y $TMPDIR/t)\" -lt 1600000000 && git status --short");
     assert.equal(ok.code, 0, ok.output);
+    assert.match(ok.output, /^ripgrep \d/m, "the guest has ripgrep");
+    assert.match(ok.output, /^fd \d/m, "the guest has fd");
     assert.match(ok.output, /\?\? b\.txt/, "git in the guest sees the change");
     assert.equal(await readFile(join(f.ws.work, "b.txt"), "utf8"), "2", "the host sees the guest's write");
-    assert.ok(existsSync(join(f.ws.scratch, "tmp", "t")));
     const config = await readFile(join(f.ws.gitDir, "config"), "utf8");
     for (const command of ["git config core.fsmonitor x", "echo x > .git/hooks/post-checkout", "mkdir -p .GIT/hooks && echo x > .GIT/hooks/pre-commit && test -e .git/hooks/pre-commit", `cat ${f.key}`, `echo x > ${f.root}/out.txt`, f.connect("127.0.0.1"), "curl -sSf --max-time 8 https://registry.npmjs.org/-/ping"]) {
       assert.notEqual((await offline.run(command)).code, 0, command);
@@ -55,6 +59,7 @@ test("a sandboxed command edits its workspace but cannot touch git metadata, the
     assert.equal(await readFile(join(f.ws.gitDir, "config"), "utf8"), config, "the metadata is unchanged");
     assert.equal(existsSync(join(f.root, "out.txt")), false);
     assert.equal((await offline.run('test -z "$FAKE_TOKEN"')).code, 0);
+    assert.equal((await offline.run('test "$PI_SANDBOX_GUEST" = 1')).code, 0, "the guest is marked; the host is not");
     assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
   } finally { await offline.close(); delete process.env.FAKE_TOKEN; }
   const online = new Sandbox(f.ws, { network: true });
@@ -64,7 +69,7 @@ test("a sandboxed command edits its workspace but cannot touch git metadata, the
   } finally { await online.close(); await f.done(); }
 });
 
-test("a timeout or an abort kills the command's whole process group; output streams; a closed sandbox refuses commands", async () => {
+test("a timeout or an abort kills the command's whole process group; output streams; a closed sandbox refuses commands", vm, async () => {
   const f = await fixture();
   const sandbox = new Sandbox(f.ws, { network: false });
   try {
@@ -85,7 +90,7 @@ test("a timeout or an abort kills the command's whole process group; output stre
   } finally { await sandbox.close(); await f.done(); }
 });
 
-test("the sandbox is available on this host; where it is not, commands are refused, never run unconfined", async () => {
+test("the sandbox is available on this host; where it is not, commands are refused, never run unconfined", vm, async () => {
   assert.equal(await sandboxProblem(), undefined);
   const runner = process.env.GONDOLIN_KRUN_RUNNER;
   process.env.GONDOLIN_KRUN_RUNNER = "/nonexistent/gondolin-krun-runner";

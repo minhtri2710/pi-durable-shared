@@ -6,14 +6,28 @@ import { createHttpHooks, ensureImageSelector, loadGuestAssets, ReadonlyProvider
 import { type Exec, git } from "./command.ts";
 
 const IMAGE = "alpine-base:latest";
+/** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
+const PACKAGES = ["git", "ripgrep", "fd"];
 const TAIL = 4000;
 const GUEST_WORK = "/workspace";
-/** The guest's environment: none of the host's; HOME and TMPDIR in the scratch mount; git trusts the host-owned mounts. */
-const ENV = { HOME: "/scratch/home", TMPDIR: "/scratch/tmp", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+/**
+ * In every guest command's environment and never on the host, so a test can tell it runs inside the sandbox, where no
+ * microVM can boot within the microVM. Only the guest has it: on a host whose sandbox is broken every test still runs.
+ */
+const GUEST_MARKER = "PI_SANDBOX_GUEST";
+/**
+ * The guest's environment: none of the host's; HOME in the scratch mount; git trusts the host-owned mounts. TMPDIR and
+ * npm's cache are on the guest's own tmpfs /tmp: Gondolin's sandboxfs drops mtime changes (its SETATTR applies only mode
+ * and size, so tests that age a temp file fail). npm opens at most 4 sockets and retries a fetch 5 times from 20 s on:
+ * with npm's default 15 sockets, sandboxfs writes stall Gondolin's user-space network until fetches time out ("Exit
+ * handler never called"; 3 of 6 installs failed, none of 6 with these settings). Remove once sandboxfs applies times
+ * and its writes no longer stall the network.
+ */
+const ENV = { HOME: "/scratch/home", TMPDIR: "/tmp", npm_config_cache: "/tmp/npm-cache", npm_config_maxsockets: "4", npm_config_fetch_retries: "5", npm_config_fetch_retry_mintimeout: "20000", npm_config_fetch_retry_maxtimeout: "120000", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*", [GUEST_MARKER]: "1" };
 
 /**
  * A task's files on the host: `work` the checkout the agent edits, `gitDir` its repository metadata kept outside
- * `work` (so no path in `work`, not even a case or Unicode alias of .git, reaches it), `scratch` holding home/ and tmp/.
+ * `work` (so no path in `work`, not even a case or Unicode alias of .git, reaches it), `scratch` holding home/.
  */
 export type Workspace = { work: string; gitDir: string; scratch: string };
 
@@ -23,7 +37,7 @@ export const workspaceGit = (ws: Workspace, args: string[]) => [`--git-dir=${ws.
 /** A fresh workspace in `dir`: `repo` checked out at `commit`, without remote, hooks or the metadata in the tree. */
 export async function cloneWorkspace(repo: string, commit: string, dir: string, signal?: AbortSignal): Promise<Workspace> {
   const ws = { work: join(dir, "repo"), gitDir: join(dir, "repo.git"), scratch: join(dir, "scratch") };
-  await Promise.all([mkdir(join(ws.scratch, "home"), { recursive: true }), mkdir(join(ws.scratch, "tmp"), { recursive: true })]);
+  await mkdir(join(ws.scratch, "home"), { recursive: true });
   await git(dir, ["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-local", "--no-checkout", `--separate-git-dir=${ws.gitDir}`, repo, ws.work], signal);
   await rm(join(ws.work, ".git"));
   await git(dir, workspaceGit(ws, ["config", "core.hooksPath", "/dev/null"]), signal);
@@ -33,13 +47,13 @@ export async function cloneWorkspace(repo: string, commit: string, dir: string, 
   return ws;
 }
 
-/** The guest image with git added, built once per image build into the user's cache from the image's own package mirror. */
+/** The guest image with PACKAGES added, built once per image build and package list into the user's cache from the image's own package mirror. */
 let prepared: Promise<{ imagePath: string; disk: string }> | undefined;
 function guestImage() {
   prepared ??= (async () => {
     const image = await ensureImageSelector(IMAGE);
     const dir = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-durable-shared", "gondolin");
-    const disk = join(dir, `${image.buildId ?? "image"}-git.raw`);
+    const disk = join(dir, `${image.buildId ?? "image"}-${PACKAGES.join("-")}.raw`);
     try { await access(disk); return { imagePath: image.assetDir, disk }; } catch {}
     await mkdir(dir, { recursive: true });
     const temp = await mkdtemp(join(dir, "prepare-"));
@@ -48,8 +62,8 @@ function guestImage() {
       await copyFile(loadGuestAssets(image.assetDir).rootfsPath, draft, constants.COPYFILE_FICLONE);
       const vm = await VM.create({ sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" }, httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks, allowWebSockets: false, vfs: {}, sessionLabel: "pi-durable-shared image" });
       try {
-        const result = await vm.exec(["/bin/sh", "-c", "apk add --no-cache git && sync"]);
-        if (result.exitCode !== 0) throw new Error(`adding git to the guest image failed: ${result.stderr.slice(-500)}`);
+        const result = await vm.exec(["/bin/sh", "-c", `apk add --no-cache ${PACKAGES.join(" ")} && sync`]);
+        if (result.exitCode !== 0) throw new Error(`adding ${PACKAGES.join(", ")} to the guest image failed: ${result.stderr.slice(-500)}`);
       } finally { await vm.close(); }
       await rename(draft, disk);
       return { imagePath: image.assetDir, disk };
@@ -68,6 +82,16 @@ export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: str
  * addresses, no WebSockets, no other protocols); without it, every request is refused. A process left running by one command lives on in the VM, so commands
  * that must stay offline need a sandbox of their own. Commands run one at a time; a timeout or abort kills the command's
  * process group. `close` ends the VM and every process in it: call it before host tools read `work`.
+ *
+ * Commands run as root in the guest. Gondolin 0.14.0 leaves no other way to write /workspace: `exec` takes no uid, and
+ * its sandboxfs mounts are fixed to user_id=0 without allow_other, so any other guest user gets EACCES on them. Root
+ * stays inside the VM (the host files it reaches are the mounts above, written as the host user), but it ignores mode
+ * bits, so tests of permission refusals skip at uid 0. Remove once Gondolin's exec takes a uid or sandboxfs mounts
+ * with allow_other: then run commands as an unprivileged user and drop those skips.
+ *
+ * Replacing a file by rename is not atomic on /workspace: during Gondolin 0.14.0's sandboxfs rename over an existing
+ * file, a concurrent reader can get ENOENT. Guest TMPDIR is tmpfs, where it is atomic. Remove this note once sandboxfs
+ * renames atomically.
  */
 export class Sandbox {
   #vm: Promise<VM> | undefined;
