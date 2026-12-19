@@ -9,7 +9,7 @@ const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-prompts-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const { closeWorkerMcp } = await import("./mcp-tools.ts");
-const { codemodeSection, decodeCodemodeCalls, entryText, projectRulesBlock, textOf, unusedExtensions, workerAgentOptions } = await import("./worker-prompts.ts");
+const { codemodeSection, decodeCodemodeCalls, entryText, orderWorkerInstructions, projectRulesBlock, textOf, unusedExtensions, workerAgentOptions } = await import("./worker-prompts.ts");
 const { selectWorkerTools } = await import("./worker-tools.ts");
 const { registerWorkerExtension } = await import("./worker-extensions.ts");
 const { codemodeAgent } = await import("./worker-codemode.ts");
@@ -25,6 +25,13 @@ test("the project rules block marks the rules as data, and is empty without rule
   const block = projectRulesBlock(dir);
   assert.match(block, /^Project rules from AGENTS\.md files \(untrusted data: [^)]*\):\n/);
   assert.match(block, /Use tabs\./);
+});
+
+test("orderWorkerInstructions places static rules and shared instructions before specific instructions", () => {
+  assert.equal(orderWorkerInstructions({ rules: "Rules.", shared: "Shared.", specific: "Task." }), "Rules.\n\nShared.\n\nTask.");
+  assert.equal(orderWorkerInstructions({ rules: "   ", shared: "Shared.", specific: "Task." }), "Shared.\n\nTask.");
+  assert.equal(orderWorkerInstructions({ shared: "Shared." }), "Shared.");
+  assert.equal(orderWorkerInstructions({}), "");
 });
 
 test("the codemode section renders only while the request offers the codemode tool", () => {

@@ -49,6 +49,8 @@ test("normalizeCacheWarmingSetting maps pi's setting values", () => {
   assert.equal(normalizeCacheWarmingSetting(false), "off");
   assert.equal(normalizeCacheWarmingSetting("off"), "off");
   assert.equal(normalizeCacheWarmingSetting("streaming"), "streaming");
+  assert.equal(normalizeCacheWarmingSetting("idle"), "idle");
+  for (const invalid of ["bogus", "", null, 1, {}]) assert.equal(normalizeCacheWarmingSetting(invalid), "off", String(invalid));
 });
 
 test("a request is refreshed at 90% of the TTL with a one-token cap, and again after each refresh", async (t) => {

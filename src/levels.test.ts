@@ -62,8 +62,32 @@ test("formatLevelsPrompt lists configured levels in order and is undefined when 
 });
 
 test("isTransientModelError: a model error that waiting or another model can get past is transient; an abort, auth or bad request is not", () => {
-  for (const detail of ["429 model_cooldown: all credentials for faux-1 are cooling down", "rate_limit_error: Too many requests", "503 Service Unavailable", "overloaded_error", "insufficient_quota"]) assert.equal(isTransientModelError("model_error", detail), true, detail);
-  for (const [reason, detail] of [["aborted", undefined], ["model_error", "401 Unauthorized"], ["model_error", "400 invalid_request_error: max_tokens too large"], ["model_error", "403 Forbidden: rate limited project"], ["model_error", "provider down"], ["turn_limit", "429"]] as const) assert.equal(isTransientModelError(reason, detail), false, `${reason} ${detail}`);
+  for (const detail of [
+    "429 model_cooldown: all credentials for faux-1 are cooling down",
+    "rate_limit_error: Too many requests",
+    "503 Service Unavailable",
+    "overloaded_error",
+    "insufficient_quota",
+    "503 Service Unavailable connecting to 127.0.0.1:403",
+    "429 rate limit (request_id: req-401)",
+    "502 Bad Gateway at offset 400",
+    "429 Too many requests, retry after 400 ms",
+    "429 exit code 400",
+  ]) assert.equal(isTransientModelError("model_error", detail), true, detail);
+  for (const [reason, detail] of [
+    ["aborted", undefined],
+    ["model_error", "401 Unauthorized"],
+    ["model_error", "400 invalid_request_error: max_tokens too large"],
+    ["model_error", "403 Forbidden: rate limited project"],
+    ["model_error", "HTTP 400 rate limit"],
+    ["model_error", "HTTP/1.1 403 overloaded"],
+    ["model_error", { status: 400, message: "rate limit" }],
+    ["model_error", { statusCode: 401, message: "rate limit" }],
+    ["model_error", { error: { code: 403, message: "rate limit" } }],
+    ["model_error", { message: "400 bad request rate limit" }],
+    ["model_error", "provider down"],
+    ["turn_limit", "429"],
+  ] as const) assert.equal(isTransientModelError(reason, detail), false, `${reason} ${JSON.stringify(detail)}`);
 });
 
 test("fallbackModel takes the next usable model of the levels listing the current one, skipping tried ones, and gives up outside any level", () => {
@@ -225,5 +249,35 @@ test("fallbackModel prefers the least busy model of the failed model's levels", 
   try {
     markModelBusy("w1", "p/b");
     assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [])?.spec, "p/c");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("resolveLevel reserve: false previews without reserving a pick load slot", () => {
+  const reg = registry(["p/a", "p/b"], ["p/a", "p/b"]);
+  const levels = { hard: [{ model: "p/a" }, { model: "p/b" }] };
+  resetDemotedModels(); resetModelLoad();
+  try {
+    assert.equal(resolveLevel(reg, "hard", levels, { reserve: false })?.spec, "p/a");
+    assert.equal(modelLoad().size, 0, "preview does not add a pick slot");
+    assert.equal(resolveLevel(reg, "hard", levels, { reserve: false })?.spec, "p/a");
+    assert.equal(resolveLevel(reg, "hard", levels)?.spec, "p/a");
+    assert.equal(modelLoad().get("p/a"), 1, "default reserve: true records the pick slot");
+    assert.equal(resolveLevel(reg, "hard", levels, { reserve: false })?.spec, "p/b");
+    assert.equal(modelLoad().get("p/b"), undefined, "second preview still leaves p/b unreserved");
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("fallbackModel options.skip excludes matching entries without skipping other candidates", () => {
+  const reg = registry(["p/a", "p/b", "p/c"], ["p/a", "p/b", "p/c"]);
+  const levels = { hard: [{ model: "p/a" }, { model: "p/b", thinking: "low" as const }, { model: "p/c", thinking: "high" as const }] };
+  resetDemotedModels(); resetModelLoad();
+  try {
+    const skipped: string[] = [];
+    const picked = fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [], {
+      skip: (entry) => { skipped.push(entry.model); return entry.thinking === "low"; },
+    });
+    assert.equal(picked?.spec, "p/c");
+    assert.deepEqual(skipped, ["p/b", "p/c"]);
+    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [], { skip: () => true }), undefined);
   } finally { resetDemotedModels(); resetModelLoad(); }
 });

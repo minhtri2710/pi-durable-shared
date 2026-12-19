@@ -147,17 +147,18 @@ function picked(usable: ResolvedLevel): ResolvedLevel {
  * The least busy model of `level` that the registry knows and has auth for (models demoted after a transient error last,
  * then models at their `max`, ties in configured order), or undefined when the level is unset or none is usable. The pick counts as load for a while.
  */
-export function resolveLevel(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, level: TaskLevel | undefined, levels: LevelsConfig = readLevels()): ResolvedLevel | undefined {
+export function resolveLevel(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, level: TaskLevel | undefined, levels: LevelsConfig = readLevels(), options?: { reserve?: boolean }): ResolvedLevel | undefined {
   if (!level) return undefined;
+  const reserve = options?.reserve ?? true;
   for (const entry of orderedEntries(levels[level] ?? [])) {
     const usable = usableEntry(registry, entry);
-    if (usable) return picked(usable);
+    if (usable) return reserve ? picked(usable) : usable;
   }
   return undefined;
 }
 
 const SWITCHABLE = /cool(?:ing)?.?down|quota|usage.?limit|(?<![a-z0-9])529(?![a-z0-9])/i;
-const PERMANENT = /(?<![a-z0-9])(?:400|401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|invalid.?api.?key|authentication/i;
+const PERMANENT = /(?:\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]*code)?|error(?:[\s_-]*code)?|(?<!exit\s)code)["'\s:=]+|^\s*["']?)(?:400|401|403)(?![a-z0-9])(?!(?:\s*(?:ms|s|sec|seconds?|bytes?|chars?|lines?|tokens?)\b))|\b(?:400|401|403)\s+(?:bad[\s_-]*request|invalid[\s_-]*request(?:[\s_-]*error)?)|unauthori[sz]ed|forbidden|invalid.?api.?key|authentication/i;
 /**
  * Whether a model run that settled with `reason` and `detail` failed on its model for a while rather than for
  * good, so another model may go on: a model error pi-ai would retry (429, 5xx, overloaded, rate limits, transport), or a
@@ -171,15 +172,15 @@ export function isTransientModelError(reason: string, detail?: JsonValue) {
 /**
  * The next model to run on after `current` failed: demotes `current` to the end of its levels for later picks, then
  * returns the least busy usable model (known, with auth, preferring non-demoted ones) of the levels that list `current`,
- * skipping `current` and `attempted`; undefined when `current` is in no level or none is left.
+ * skipping `current`, `attempted`, and any entry rejected by `options.skip`; undefined when `current` is in no level or none is left.
  */
-export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[]): ResolvedLevel | undefined {
+export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[], options?: { skip?: (entry: LevelEntry) => boolean }): ResolvedLevel | undefined {
   const spec = `${current.provider}/${current.modelId}`;
   const candidates = TASK_LEVELS.flatMap((level) => levels[level]?.some((item) => item.model === spec) ? levels[level]! : []);
   if (!candidates.length) return undefined;
   demoteModel(spec);
   for (const entry of orderedEntries(candidates)) {
-    if (entry.model === spec || attempted.includes(entry.model)) continue;
+    if (entry.model === spec || attempted.includes(entry.model) || options?.skip?.(entry)) continue;
     const usable = usableEntry(registry, entry);
     if (usable) return picked(usable);
   }

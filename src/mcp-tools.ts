@@ -275,7 +275,7 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
     // The listing is part of connecting: a server that initializes and then stalls on tools/list would otherwise hold every caller.
     const tools = await Promise.race([
       client.connect(transport).then(() => client.serverCapabilities?.tools ? client.listTools() : []),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); timer.unref?.(); }),
     ]);
     return { client, tools };
   } catch (error) {

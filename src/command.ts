@@ -19,6 +19,7 @@ export function run(command: string, args: string[], options: { cwd: string; sig
     else child.stdout.on("data", (chunk: Buffer) => { if (output.length <= max) output += chunk.toString("utf8"); });
     const kill = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
     const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs);
+    timer.unref?.();
     const onAbort = () => kill();
     options.signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (error) => { clearTimeout(timer); options.signal?.removeEventListener("abort", onAbort); reject(error); });

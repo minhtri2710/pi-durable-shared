@@ -16,3 +16,14 @@ test("a request's output is capped so its worst-case cost fits the remaining bud
   assert.equal("options" in roomy && roomy.options.maxTokens, model!.maxTokens, "a large budget leaves the model's cap");
   assert.match((capRequest(model!, context(14_000), undefined, 0.5) as any).refused, /leaves no room/);
 });
+
+test("xhigh and max reasoning levels are capped cleanly through thinkingBudgets.high (pi-ai clamps both to high)", () => {
+  for (const reasoning of ["xhigh", "max"] as const) {
+    const capped = capRequest(model!, context(3500), { reasoning }, 0.5);
+    assert.ok("options" in capped);
+    assert.ok(capped.maxCostUsd <= 0.5, `${reasoning}: ${capped.maxCostUsd}`);
+    const budget = capped.options.thinkingBudgets?.high ?? 0;
+    assert.ok(budget > 0, `${reasoning} sets a positive high budget`);
+    assert.ok(capped.options.maxTokens! + budget <= 0.5 / 100e-6, `${reasoning}: output plus thinking fit the budget`);
+  }
+});

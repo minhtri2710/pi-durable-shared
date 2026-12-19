@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "./sandbox.ts";
+import { cloneWorkspace, Sandbox, sandboxProblem, stopWithLimit, workspaceGit } from "./sandbox.ts";
 
 /** These tests boot a microVM, which cannot nest: inside the sandbox's own guest (marked by the variable only it sets) they skip. */
 const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
@@ -96,4 +96,19 @@ test("the sandbox is available on this host; where it is not, commands are refus
   process.env.GONDOLIN_KRUN_RUNNER = "/nonexistent/gondolin-krun-runner";
   try { assert.match((await sandboxProblem())!, /refused, not run unconfined/); }
   finally { if (runner === undefined) delete process.env.GONDOLIN_KRUN_RUNNER; else process.env.GONDOLIN_KRUN_RUNNER = runner; }
+});
+
+test("stopWithLimit bounds retries by maxAttempts, stops when done, and exits on timeout when kill hangs", async () => {
+  let attempts = 0;
+  await stopWithLimit(async () => { attempts++; }, () => false, { maxAttempts: 3, retryMs: 5, timeoutMs: 500 });
+  assert.equal(attempts, 3);
+
+  let done = false;
+  attempts = 0;
+  await stopWithLimit(async () => { attempts++; done = true; }, () => done, { maxAttempts: 5, retryMs: 50, timeoutMs: 500 });
+  assert.equal(attempts, 1);
+
+  const started = Date.now();
+  await stopWithLimit(() => new Promise<void>(() => {}), () => false, { maxAttempts: 10, retryMs: 10, timeoutMs: 50 });
+  assert.ok(Date.now() - started < 1_000, "hung kill stopped at timeoutMs");
 });

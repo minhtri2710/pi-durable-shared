@@ -75,6 +75,48 @@ function guestImage() {
 
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };
 
+export const STOP_MAX_ATTEMPTS = 50;
+export const STOP_RETRY_MS = 100;
+export const STOP_TIMEOUT_MS = 5_000;
+
+/**
+ * Repeats `kill` until `isDone()` returns true, bounded by `maxAttempts` and `timeoutMs`
+ * so a stalled VM or hung kill command cannot hang cleanup indefinitely.
+ */
+export async function stopWithLimit(
+  kill: () => PromiseLike<unknown>,
+  isDone: () => boolean,
+  options: { maxAttempts?: number; retryMs?: number; timeoutMs?: number } = {},
+): Promise<void> {
+  const maxAttempts = options.maxAttempts ?? STOP_MAX_ATTEMPTS;
+  const retryMs = options.retryMs ?? STOP_RETRY_MS;
+  const timeoutMs = options.timeoutMs ?? STOP_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<"timeout">((resolve) => {
+    deadlineTimer = setTimeout(() => resolve("timeout"), timeoutMs);
+    deadlineTimer.unref?.();
+  });
+  const callKill = () => {
+    try { return Promise.resolve(kill()).catch(() => undefined); }
+    catch { return Promise.resolve(undefined); }
+  };
+  try {
+    for (let attempt = 0; attempt < maxAttempts && !isDone() && Date.now() < deadline; attempt++) {
+      const outcome = await Promise.race([callKill().then(() => "ok" as const), expired]);
+      if (outcome === "timeout" || isDone() || attempt + 1 >= maxAttempts) break;
+      const waitMs = Math.min(retryMs, Math.max(0, deadline - Date.now()));
+      if (waitMs <= 0) break;
+      await new Promise<void>((resolve) => {
+        const retry = setTimeout(resolve, waitMs);
+        retry.unref?.();
+      });
+    }
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
+}
+
 /**
  * One Gondolin microVM for a task's commands, booted on first use from a copy-on-write copy of the guest image. It sees
  * only `work` (at /workspace, writable), `gitDir` (at /workspace/.git, read-only) and `scratch` (at /scratch), none of
@@ -136,13 +178,12 @@ export class Sandbox {
     // Monitor mode puts the command in a process group of its own, whose id the file holds for a kill.
     const proc = vm.exec(["/bin/bash", "-c", 'set -m; "$1" -c "$2" </dev/null & echo $! > "$0"; wait $!', pidFile, shell, command], { cwd: GUEST_WORK, stdout: "pipe", stderr: "pipe" });
     let output = "", timedOut = false, done = false, stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => {
-      while (!done) {
-        await vm.exec(["/bin/sh", "-c", 'p=$(cat "$0" 2>/dev/null) && kill -9 -- "-$p"', pidFile]).catch(() => undefined);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    })();
+    const stop = () => stopping ??= stopWithLimit(
+      () => vm.exec(["/bin/sh", "-c", 'p=$(cat "$0" 2>/dev/null) && kill -9 -- "-$p"', pidFile]),
+      () => done,
+    );
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; void stop(); }, timeoutMs);
+    timer?.unref?.();
     const onAbort = () => void stop();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {

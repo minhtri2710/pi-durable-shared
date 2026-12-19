@@ -18,11 +18,20 @@ export async function bridgeRuntime(source: ModelRegistry): Promise<ModelRuntime
       auth: {
         apiKey: {
           name: `Pi session auth (${id})`,
-          // Resolved as a request resolves it, not from the registry's cached configured-provider list, which lags a provider just registered.
-          async check() { return (await source.getApiKeyAndHeaders(models[0]!)).ok ? { type: "api_key", source: "Pi session" } : undefined; },
+          // Check all provider models via hasConfiguredAuth first (matching syncModels), then fall back to resolving directly when the cached configured-provider list lags a just-registered provider.
+          async check() {
+            if (models.some((model) => source.hasConfiguredAuth(model))) return { type: "api_key", source: "Pi session" };
+            for (const model of models) if ((await source.getApiKeyAndHeaders(model)).ok) return { type: "api_key", source: "Pi session" };
+            return undefined;
+          },
           async resolve() {
-            const result = await source.getApiKeyAndHeaders(models[0]!);
-            return result.ok ? { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" } : undefined;
+            const preferred = models.find((model) => source.hasConfiguredAuth(model));
+            const ordered = preferred ? [preferred, ...models.filter((model) => model !== preferred)] : models;
+            for (const model of ordered) {
+              const result = await source.getApiKeyAndHeaders(model);
+              if (result.ok) return { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" };
+            }
+            return undefined;
           },
         },
       },

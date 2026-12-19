@@ -59,10 +59,11 @@ const state = processState("pi-durable-shared.worker-warming", () => ({
 /** Sets where the warming mode comes from; the last caller wins. Until a host configures it, warming is off. */
 export function configureWorkerWarming(getMode: () => WorkerWarmingMode) { state.getMode = getMode; }
 
-/** Maps a raw `cacheWarming` setting to a mode: true or unset is "idle" (pi's default), false is "off". */
+/** Maps a raw `cacheWarming` setting to a mode: true or unset is "idle" (pi's default); false or unrecognized explicit values are "off". */
 export function normalizeCacheWarmingSetting(value: unknown): WorkerWarmingMode {
+  if (value === undefined || value === true) return "idle";
   if (value === false) return "off";
-  return MODES.includes(value as WorkerWarmingMode) ? value as WorkerWarmingMode : "idle";
+  return MODES.includes(value as WorkerWarmingMode) ? value as WorkerWarmingMode : "off";
 }
 
 function mode(): WorkerWarmingMode {
