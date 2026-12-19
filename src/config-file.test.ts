@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readJsonObject, updateJsonObject, writeJsonAtomic } from "./config-file.ts";
+import { readJsonObject, updateJsonObject, writeFileAtomic, writeJsonAtomic } from "./config-file.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "config-file-"));
 process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -26,6 +26,13 @@ test("a new file is private, its folders are made, and no temporary file is left
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { a: 1 });
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(join(file, "..")), ["c.json"]);
+});
+
+test("writeFileAtomic writes the text as given, a new file with the mode it is given less the umask", () => {
+  const file = join(fresh(), "plan.md");
+  writeFileAtomic(file, "# plan\n", 0o666);
+  assert.equal(readFileSync(file, "utf8"), "# plan\n");
+  assert.equal(statSync(file).mode & 0o777, 0o666 & ~process.umask());
 });
 
 test("a rewrite keeps the file's mode, and updateJsonObject keeps the keys this version does not know", () => {

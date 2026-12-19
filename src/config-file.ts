@@ -16,22 +16,28 @@ export function readJsonObject(file: string): Record<string, unknown> | undefine
 }
 
 /**
- * Writes `value` as the file's JSON: beside the real file (a symlink keeps its link and its target changes) and renamed
- * over it, so a crash or a second Pi never leaves half a file. The file's mode is kept, 0o600 for a new one; `wx`, so a
- * file or link planted at the temporary name is never followed.
+ * Replaces the file's content with `text`: written beside the real file (a symlink keeps its link and its target changes)
+ * and renamed over it, so a crash, a second writer or a reader at the same moment never sees an empty or half-written
+ * file. The file's mode is kept; a new file gets `mode` (less the umask). `wx`, so a file or link planted at the
+ * temporary name is never followed.
  */
-export function writeJsonAtomic(file: string, value: unknown) {
-  let target = file, mode = 0o600;
+export function writeFileAtomic(file: string, text: string, mode = 0o600) {
+  let target = file;
   try { target = realpathSync(file); mode = statSync(target).mode & 0o777; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf-8", flag: "wx", mode });
+    writeFileSync(temporary, text, { encoding: "utf-8", flag: "wx", mode });
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/** Writes `value` as the file's JSON with writeFileAtomic, 0o600 for a new file. */
+export function writeJsonAtomic(file: string, value: unknown) {
+  writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 /** Reads the file's object (empty when missing), lets `change` edit it and writes it back, so keys this version does not know stay. */
