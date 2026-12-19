@@ -9,10 +9,10 @@ export const MIN_OUTPUT_TOKENS = 256;
 /** Under this output cap a reasoning request runs without thinking: providers need a thinking budget of at least 1024 tokens. */
 const MIN_THINKING_CAP = 2048;
 
-/** The highest catalog price per token, in dollars, of any input or output token of `model` (cache writes and price tiers included; 1-hour cache writes, billed at twice the input price, are not). */
+/** The highest catalog price per token, in dollars, of any input or output token of `model` (cache writes, 1-hour cache writes billed at twice the input price when cache writes apply, and price tiers included). */
 function worstRates(model: Model<Api>) {
   const tiers = [model.cost, ...(model.cost.tiers ?? [])];
-  const input = Math.max(...tiers.flatMap((rate) => [rate.input, rate.cacheRead, rate.cacheWrite]));
+  const input = Math.max(...tiers.flatMap((rate) => [rate.input, rate.cacheRead, rate.cacheWrite, ...(rate.cacheWrite > 0 || model.api === "anthropic-messages" ? [rate.input * 2] : [])]));
   const output = Math.max(...tiers.map((rate) => rate.output), model.cost.imageOutput ?? 0);
   return { input: input / 1e6, output: output / 1e6 };
 }
