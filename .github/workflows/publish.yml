@@ -72,23 +72,17 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
 
       # The sandbox tests boot Gondolin microVMs through krun, which needs /dev/kvm. The runner user alone gets access,
-      # on this disposable runner only.
+      # on this disposable runner only, through a udev rule: KVM sends a uevent as each VM starts and stops, and udev
+      # then resets the node, dropping an ACL set once (the second VM's open got EACCES).
       - name: Grant the runner user /dev/kvm
         run: |
           dev=/dev/kvm
           [ -c "$dev" ] || { echo "::error::$dev is absent"; exit 1; }
-          if [ ! -r "$dev" ] || [ ! -w "$dev" ]; then
-            if command -v setfacl >/dev/null; then
-              sudo setfacl -m "u:$(id -u):rw" "$dev"
-            elif [ "$(stat -c %A "$dev" | cut -c2-3)" = rw ]; then
-              sudo chown "$(id -u)" "$dev"
-            else
-              echo "::error::no setfacl and $dev owner lacks rw"; exit 1
-            fi
-          fi
-          if [ ! -r "$dev" ] || [ ! -w "$dev" ]; then echo "::error::$dev is still inaccessible"; exit 1; fi
-          stat -c '%A %U:%G' "$dev"; getfacl -p "$dev" 2>/dev/null; id
-          node -e 'require("fs").closeSync(require("fs").openSync("/dev/kvm", "r+")); console.log("node opens /dev/kvm")'
+          echo "KERNEL==\"kvm\", OWNER=\"$(id -u)\", GROUP=\"kvm\", MODE=\"0660\"" | sudo tee /etc/udev/rules.d/99-kvm-runner.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          [ "$(stat -c %u "$dev")" = "$(id -u)" ] && [ -r "$dev" ] && [ -w "$dev" ] || { echo "::error::$dev is still inaccessible"; exit 1; }
 
       - run: npm ci
       - run: npm run typecheck
@@ -101,9 +95,7 @@ jobs:
         env:
           GONDOLIN_DEBUG: protocol
         run: |
-          command -v strace || { echo "::error::no strace"; exit 1; }
-          status=0
-          strace -f -qq -e trace=open,openat -P /dev/kvm -o "$RUNNER_TEMP/kvm.strace" timeout 300 node --input-type=module -e '
+          timeout 300 node --input-type=module -e '
             const log = console.log;
             console.log = (...args) => { const line = args.join(" "); if (line.startsWith("[qemu] ")) log(line); };
             const { sandboxProblem } = await import(process.cwd() + "/dist/sandbox.js");
@@ -111,9 +103,7 @@ jobs:
             if (problem) { log("::error::" + problem); process.exit(1); }
             log("the sandbox boots");
             process.exit(0);
-          ' || status=$?
-          cat "$RUNNER_TEMP/kvm.strace"
-          exit "$status"
+          '
 
       # The same files as npm test; every test must run and pass, none skipped. TAP prints each failure as it happens,
       # so a run that hangs afterwards still shows why; the step timeout bounds such a hang.
