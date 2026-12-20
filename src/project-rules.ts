@@ -1,6 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const NAMES = ["AGENTS.md", "CLAUDE.md"];
 // A regular file only: O_NOFOLLOW refuses a symlink that would point a worker's instructions at any file; a device or huge file would block or fill memory.
@@ -41,13 +40,13 @@ function sliceHeadSafe(text: string, max: number) {
 }
 
 /**
- * The user's and the project's AGENTS.md (or CLAUDE.md) text for a worker's instructions: the agent directory's, then each
+ * The user's and the project's AGENTS.md (or CLAUDE.md) text for a worker's instructions: `agentDir`'s (Pi's `getAgentDir()`), then each
  * directory from the filesystem root down to `cwd`, nearest last, so the nearest wins when they disagree. Global rules
  * keep a dedicated share of `max` so a large repository file never crowds them out; empty when there is none.
  * The default `max` of 20000 characters holds a whole global AGENTS.md of about 10000 plus project files.
  */
-export function projectRules(cwd: string, max = 20000): string {
-  const agentDir = resolve(getAgentDir());
+export function projectRules(cwd: string, agentDir: string, max = 20000): string {
+  agentDir = resolve(agentDir);
   const dirs: string[] = [];
   for (let dir = resolve(cwd); !dirs.includes(dir); dir = dirname(dir)) dirs.unshift(dir);
   const globalText = read(join(agentDir, NAMES[0])) || read(join(agentDir, NAMES[1]));

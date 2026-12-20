@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { getSelectListTheme, initTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "./model-picker.ts";
 
 const ENTER = "\r", ESC = "\u001b", DOWN = "\u001b[B";
@@ -9,7 +9,7 @@ const MODELS = ["anthropic/claude-opus", "openai/gpt-5", "google/gemini-pro"];
 function open(current?: string) {
   initTheme();
   const picked: (string | undefined)[] = [];
-  const picker = new ModelPicker(MODELS, (model) => picked.push(model), current);
+  const picker = new ModelPicker(MODELS, getSelectListTheme(), (model) => picked.push(model), current);
   const type = (...keys: string[]) => { for (const key of keys) picker.handleInput(key); };
   return { picker, picked, type };
 }

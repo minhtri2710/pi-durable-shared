@@ -4,7 +4,6 @@ import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineExtension, defineTool, hook, ToolTask, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   createMcpResultSchema,
   createMcpToolName,
@@ -141,8 +140,8 @@ export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
 }
 
 const readJson = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; } };
-const mcpConfigFile = () => join(getAgentDir(), "mcp.json");
-const mcpAuthFile = () => join(getAgentDir(), "mcp-auth.json");
+const mcpConfigFile = (agentDir: string) => join(agentDir, "mcp.json");
+const mcpAuthFile = (agentDir: string) => join(agentDir, "mcp-auth.json");
 /** Lightweight file stamp (stat only) so external edits to mcp.json or OAuth sign-ins in mcp-auth.json trigger reconcile without waiting for mcp_servers_change or RETRY_MS. */
 const fileStamp = (file: string): string => {
   try {
@@ -199,10 +198,10 @@ export async function saveToTempFile(data: string | Uint8Array, extension: strin
   return file;
 }
 
-/** The servers workers use: every server the user-level `<agent dir>/mcp.json` defines, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
-function selectedServers(errors: string[]) {
-  const defined = (readJson(join(getAgentDir(), "mcp.json")) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
-  const chosen: { name: string; kind: "stdio" | "http"; config: any; fingerprint: string }[] = [];
+/** The servers workers use: every server the user-level `<agentDir>/mcp.json` defines, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
+function selectedServers(agentDir: string, errors: string[]) {
+  const defined = (readJson(mcpConfigFile(agentDir)) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
+  const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
   for (const name of Object.keys(defined)) {
     const entry = defined[name];
@@ -231,7 +230,7 @@ function selectedServers(errors: string[]) {
       continue;
     }
     namespaces.set(ns, name);
-    chosen.push({ name, kind: checked.kind, config: checked.config, fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config }) });
+    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir }) });
   }
   return chosen;
 }
@@ -249,7 +248,7 @@ function buildTransport(server: ReturnType<typeof selectedServers>[number]): Mcp
   }
   const provider = config.auth?.provider as string | undefined;
   const authProvider: AuthProvider | undefined = usesOAuth(config)
-    ? workerAuthProvider(server.name, config, expand)
+    ? workerAuthProvider(server.agentDir, server.name, config, expand)
     : provider
       ? { token: async () => await shared.authResolver?.(provider), settled: async () => {} }
       : undefined;
@@ -454,15 +453,15 @@ function publish() {
   }
 }
 
-/** Reads mcp.json again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
-function reconcile() {
+/** Reads `<agentDir>/mcp.json` again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
+function reconcile(agentDir: string) {
   shared.stale = false;
-  shared.configStamp = fileStamp(mcpConfigFile());
-  shared.authStamp = fileStamp(mcpAuthFile());
+  shared.configStamp = fileStamp(mcpConfigFile(agentDir));
+  shared.authStamp = fileStamp(mcpAuthFile(agentDir));
   sweepTempFilesOnce();
   const errors: string[] = [];
   let servers: Server[] = [];
-  try { servers = selectedServers(errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
+  try { servers = selectedServers(agentDir, errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
   const entries = shared.entries ??= new Map();
   const byName = new Map(servers.map((server) => [server.name, server]));
   for (const [name, entry] of entries) {
@@ -478,31 +477,32 @@ function reconcile() {
 }
 
 /**
- * The worker MCP servers as they stand now, without waiting for one still connecting. The first call starts connecting
- * every server of mcp.json, once per process; a call after `invalidateWorkerMcp()`, after `mcp.json` changes on disk,
- * after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the configuration had
- * errors, reads mcp.json again and connects what changed and what failed.
+ * The worker MCP servers as they stand now, without waiting for one still connecting. `agentDir` is Pi's `getAgentDir()`,
+ * passed by the extension so this package never loads a copy of pi-coding-agent of its own. The first call starts
+ * connecting every server of `<agentDir>/mcp.json`, once per process; a call after `invalidateWorkerMcp()`, after `mcp.json`
+ * changes on disk, after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the
+ * configuration had errors, reads mcp.json again and connects what changed and what failed.
  */
-export function workerMcp(): Promise<Connected> {
+export function workerMcp(agentDir: string): Promise<Connected> {
   const due = (at: number | undefined) => Date.now() - (at ?? 0) >= RETRY_MS;
   const values = [...shared.entries?.values() ?? []];
   const hasFailed = values.some((entry) => entry.status === "failed");
   const retry = values.some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
-  const configChanged = shared.view !== undefined && fileStamp(mcpConfigFile()) !== shared.configStamp;
-  const authChanged = shared.view !== undefined && hasFailed && fileStamp(mcpAuthFile()) !== shared.authStamp;
-  if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile();
+  const configChanged = shared.view !== undefined && fileStamp(mcpConfigFile(agentDir)) !== shared.configStamp;
+  const authChanged = shared.view !== undefined && hasFailed && fileStamp(mcpAuthFile(agentDir)) !== shared.authStamp;
+  if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile(agentDir);
   return shared.view!;
 }
-/** `workerMcp()` once no server is connecting: each has connected or failed. */
-export async function workerMcpReady(): Promise<Connected> {
-  let view = await workerMcp();
+/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. */
+export async function workerMcpReady(agentDir: string): Promise<Connected> {
+  let view = await workerMcp(agentDir);
   while (view.connecting.length) {
     await Promise.all([...shared.entries?.values() ?? []].filter((entry) => entry.status === "connecting").map((entry) => entry.settled));
-    view = await workerMcp();
+    view = await workerMcp(agentDir);
   }
   return view;
 }
-/** The extensions of the servers as they stand, none before the first `workerMcp()`. */
+/** The extensions of the servers as they stand, none before the first `workerMcp`. */
 export function workerMcpExtensions(): readonly Extension<ToolRegistration>[] {
   return shared.current?.extensions ?? [];
 }
@@ -510,11 +510,11 @@ export function workerMcpExtensions(): readonly Extension<ToolRegistration>[] {
 export function onWorkerMcpChange(key: string, listener: () => void) {
   (shared.listeners ??= new Map()).set(key, listener);
 }
-/** Marks the servers stale so the next `workerMcp()` call reconciles the user-level `mcp.json`. */
+/** Marks the servers stale so the next `workerMcp` call reconciles the user-level `mcp.json`. */
 export function invalidateWorkerMcp() {
   if (shared.view) shared.stale = true;
 }
-/** Closes the connections, and waits for those still connecting to close; the next `workerMcp()` connects again. */
+/** Closes the connections, and waits for those still connecting to close; the next `workerMcp` connects again. */
 export async function closeWorkerMcp() {
   const entries = shared.entries;
   shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;

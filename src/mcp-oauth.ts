@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { createMcpAuthProvider, McpRefreshLockBusyError, type McpAuthProvider, type McpOAuthServerStore, type McpOAuthSettings, type McpOAuthState } from "@earendil-works/pi-mcp/oauth";
 import lockfile from "proper-lockfile";
@@ -24,11 +23,10 @@ export const checkMetadataDocumentCallback = (callbackUrl: string | undefined) =
 type States = Record<string, McpOAuthState>;
 const parse = (text: string | undefined): States => { if (!text?.trim()) return {}; const value: unknown = JSON.parse(text); return typeof value === "object" && value !== null && !Array.isArray(value) ? value as States : {}; };
 
-const authFile = () => join(getAgentDir(), "mcp-auth.json");
-/** Reads the file under its lock, applies `change` to the states and writes them back when it returns a result with `write`. */
-export function withFile<T>(change: (states: States) => { result: T; write?: boolean }): T {
-  const file = authFile();
-  mkdirSync(getAgentDir(), { recursive: true, mode: 0o700 });
+/** Reads `<agentDir>/mcp-auth.json` under its lock, applies `change` to the states and writes them back when it returns a result with `write`. */
+export function withFile<T>(agentDir: string, change: (states: States) => { result: T; write?: boolean }): T {
+  const file = join(agentDir, "mcp-auth.json");
+  mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   // `wx`: created only when absent, so a racing writer's tokens are never replaced by an empty file.
   try { writeFileSync(file, "{}", { encoding: "utf-8", mode: 0o600, flag: "wx" }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const release = lockSync(file);
@@ -56,13 +54,13 @@ function lockSync(file: string) {
 }
 
 /** One server's state, keyed as Pi keys it, with Pi's refresh lock file so Pi and workers never refresh one grant twice. */
-function storeFor(name: string, serverUrl: string): McpOAuthServerStore {
+function storeFor(agentDir: string, name: string, serverUrl: string): McpOAuthServerStore {
   const key = `${mcpNamespace(name)}|${String(new URL(serverUrl))}`;
   return {
-    load: () => withFile((states) => ({ result: states[key] })),
-    save: (state) => withFile((states) => { states[key] = state; return { result: undefined, write: true }; }),
+    load: () => withFile(agentDir, (states) => ({ result: states[key] })),
+    save: (state) => withFile(agentDir, (states) => { states[key] = state; return { result: undefined, write: true }; }),
     async withRefreshLock(fn) {
-      const dir = getAgentDir();
+      const dir = agentDir;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
       const release = await lockfile.lock(join(dir, `mcp-auth-refresh-${hash}`), {
@@ -92,11 +90,11 @@ function settingsOf(oauth: Record<string, unknown> | undefined, env: (text: stri
 /** Whether Pi would sign this server in with OAuth: an HTTP server with no `Authorization` header of its own. */
 export const usesOAuth = (config: { headers?: Record<string, string>; auth?: unknown }) => !config.auth && !Object.keys(config.headers ?? {}).some((header) => header.toLowerCase() === "authorization");
 
-/** An auth provider reading Pi's stored sign-in for `name`; its requests fail with an authorization error until `pi mcp login`. */
-export function workerAuthProvider(name: string, config: { url: string; oauth?: Record<string, unknown> }, env: (text: string) => string): McpAuthProvider {
+/** An auth provider reading Pi's stored sign-in for `name` in `agentDir`; its requests fail with an authorization error until `pi mcp login`. */
+export function workerAuthProvider(agentDir: string, name: string, config: { url: string; oauth?: Record<string, unknown> }, env: (text: string) => string): McpAuthProvider {
   const { oauth } = config;
   return createMcpAuthProvider({
-    serverUrl: config.url, store: storeFor(name, config.url), settings: () => settingsOf(oauth, env), onChallenge: () => {},
+    serverUrl: config.url, store: storeFor(agentDir, name, config.url), settings: () => settingsOf(oauth, env), onChallenge: () => {},
     clientName: CLIENT_NAME, clientMetadataDocuments: DOCUMENTS,
   });
 }

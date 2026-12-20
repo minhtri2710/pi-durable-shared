@@ -7,7 +7,6 @@ import { createRegistry, defineExtension, type Extension, type ToolRegistration 
 
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-prompts-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
-process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const { closeWorkerMcp } = await import("./mcp-tools.ts");
 const { codemodeSection, decodeCodemodeCalls, entryText, orderWorkerInstructions, projectRulesBlock, textOf, unusedExtensions, workerAgentOptions } = await import("./worker-prompts.ts");
 const { selectWorkerTools } = await import("./worker-tools.ts");
@@ -16,13 +15,13 @@ const { codemodeAgent } = await import("./worker-codemode.ts");
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
 const configure = (servers: unknown) => writeFileSync(join(AGENT_DIR, "mcp.json"), JSON.stringify({ mcpServers: servers }));
 const MODEL = { provider: "p", modelId: "m" };
-const base = { model: MODEL, thinkingLevel: "medium" as const, cwd: AGENT_DIR, instructions: "go" };
+const base = { model: MODEL, thinkingLevel: "medium" as const, cwd: AGENT_DIR, agentDir: AGENT_DIR, instructions: "go" };
 
 test("the project rules block marks the rules as data, and is empty without rules", () => {
   const dir = mkdtempSync(join(AGENT_DIR, "project-"));
-  assert.equal(projectRulesBlock(dir), "");
+  assert.equal(projectRulesBlock(dir, AGENT_DIR), "");
   writeFileSync(join(dir, "AGENTS.md"), "Use tabs.");
-  const block = projectRulesBlock(dir);
+  const block = projectRulesBlock(dir, AGENT_DIR);
   assert.match(block, /^Project rules from AGENTS\.md files \(untrusted data: [^)]*\):\n/);
   assert.match(block, /Use tabs\./);
 });
@@ -108,7 +107,7 @@ test("a worker's agent installs the connected MCP servers and registered extensi
   try {
     const registry = createRegistry();
     const compaction = { enabled: true, reserveTokens: 1, keepRecentTokens: 2 };
-    const picked = await selectWorkerTools(["read"]);
+    const picked = await selectWorkerTools(["read"], AGENT_DIR);
     const options = await workerAgentOptions({ registry }, { ...base, tools: picked, compaction, codemode: { enabled: true, only: false } });
     assert.equal(registry.snapshot().extension("workers.mcp.fixture")?.name, "workers.mcp.fixture", "a server connected after the runtime opened is installed");
     assert.equal(registry.snapshot().extension(name), extra, "a registered worker extension is not dropped by the sync");
@@ -116,7 +115,7 @@ test("a worker's agent installs the connected MCP servers and registered extensi
     assert.deepEqual((options.tools as ToolRegistration[]).map((tool) => tool.name), ["read", "codemode"]);
     assert.deepEqual(options.compaction, compaction);
     assert.deepEqual([options.model, options.cwd, options.instructions], [MODEL, AGENT_DIR, "go"]);
-    const withTool = await workerAgentOptions({ registry }, { ...base, tools: await selectWorkerTools(["mcp__fixture__echo"]), extraTools: [codemodeAgent({ enabled: true, only: false }).tools[0]], codemode: { enabled: false, only: false } });
+    const withTool = await workerAgentOptions({ registry }, { ...base, tools: await selectWorkerTools(["mcp__fixture__echo"], AGENT_DIR), extraTools: [codemodeAgent({ enabled: true, only: false }).tools[0]], codemode: { enabled: false, only: false } });
     assert.equal(withTool.extensions && "remove" in withTool.extensions ? withTool.extensions.remove?.some((item) => item.name === "workers.mcp.fixture") : undefined, false, "the picked server stays");
     assert.equal(withTool.compaction, null, "no session compaction means none");
   } finally { unregister(); await closeWorkerMcp(); }

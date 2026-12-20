@@ -1,7 +1,6 @@
 import { Type } from "typebox";
 import { withCancel, type Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -26,9 +25,9 @@ const isRegularFile = (file: string) => {
  * The binary as Pi's own grep and find tools find it: the copy Pi downloads into `<agentDir>/bin` when PATH has none,
  * else the PATH name, `fdfind` on Debian and Ubuntu. Not exported by Pi, so this mirrors its tools-manager.
  */
-function binary(names: readonly string[]) {
+function binary(agentDir: string, names: readonly string[]) {
   const windows = process.platform === "win32", exe = windows ? ".exe" : "";
-  const local = join(getAgentDir(), "bin", names[0] + exe);
+  const local = join(agentDir, "bin", names[0] + exe);
   if (isRegularFile(local)) return local;
   const pathEnv = process.env.PATH ?? process.env.Path ?? "";
   const onPath = (name: string) => pathEnv.split(windows ? ";" : ":").some((dir) => dir && isRegularFile(join(dir, name + exe)));
@@ -57,19 +56,25 @@ async function search(argv: string[], nothing: number, api: ToolExecutionApi, co
   return { output: [{ type: "text" as const, text }] };
 }
 
-/** Read-only search tools a role may list beside `read`: `grep` runs ripgrep, `find` runs fd. */
-export const SearchTools = defineExtension({
-  name: "teamwork.search",
+/** The name of the {@link searchTools} extension, for a harness that selects extensions by name. */
+export const SEARCH_TOOLS_NAME = "teamwork.search";
+
+/**
+ * Read-only search tools a role may list beside `read`: `grep` runs ripgrep, `find` runs fd, each the copy in
+ * `<agentDir>/bin` (Pi's `getAgentDir()`) when there is one.
+ */
+export const searchTools = (agentDir: string) => defineExtension({
+  name: SEARCH_TOOLS_NAME,
   tools: [
     defineTool({
       name: "grep", description: "Search file contents with ripgrep (smart case, git-aware). Returns path:line:text.", replay: "safe",
       parameters: Type.Object({ pattern: Type.String({ description: "Regex, or literal text with fixed: true" }), path: Type.Optional(Type.String()), glob: Type.Optional(Type.String({ description: "Include glob, e.g. *.ts" })), fixed: Type.Optional(Type.Boolean()) }),
-      execute: (args, api, context) => search([binary(["rg"]), "-n", "--smart-case", ...(args.fixed ? ["-F"] : []), ...(args.glob ? ["-g", args.glob] : []), "-e", args.pattern, "--", args.path?.trim() || "."], 1, api, context),
+      execute: (args, api, context) => search([binary(agentDir, ["rg"]), "-n", "--smart-case", ...(args.fixed ? ["-F"] : []), ...(args.glob ? ["-g", args.glob] : []), "-e", args.pattern, "--", args.path?.trim() || "."], 1, api, context),
     }),
     defineTool({
       name: "find", description: "Find files by name with fd (regex on the file name, git-aware).", replay: "safe",
       parameters: Type.Object({ pattern: Type.Optional(Type.String({ description: "Regex on the file name; omit to list all" })), path: Type.Optional(Type.String()) }),
-      execute: (args, api, context) => search([binary(["fd", "fdfind"]), "--color", "never", "--", args.pattern || ".", args.path?.trim() || "."], 0, api, context),
+      execute: (args, api, context) => search([binary(agentDir, ["fd", "fdfind"]), "--color", "never", "--", args.pattern || ".", args.path?.trim() || "."], 0, api, context),
     }),
   ],
 });

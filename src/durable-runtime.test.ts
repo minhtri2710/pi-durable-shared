@@ -93,13 +93,12 @@ test("processState gives every copy of the module the same object under the key 
 });
 
 test("an open runtime's workers.mcp extensions follow the servers as they change, never a host's copy; others keep install-if-missing", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "shared-mcp-")), saved = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
+  const dir = await mkdtemp(join(tmpdir(), "shared-mcp-"));
   const ctx = context(`memory-${crypto.randomUUID()}`);
-  t.after(async () => { await closeDurableRuntime(ctx, "shared-test"); await closeWorkerMcp(); if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved; await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { await closeDurableRuntime(ctx, "shared-test"); await closeWorkerMcp(); await rm(dir, { recursive: true, force: true }); });
   const server = { command: process.execPath, args: [join(import.meta.dirname, "mcp-fixture-server.mjs")] };
   await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { a: server, b: server } }));
-  const first = await workerMcpReady();
+  const first = await workerMcpReady(dir);
   const stale = defineExtension({ name: "workers.mcp.a", tools: [] }) as Extension<ToolRegistration>;
   const plain = (name: string) => defineExtension({ name, tools: [] }) as Extension<ToolRegistration>;
   const p1 = plain("plain");
@@ -109,7 +108,7 @@ test("an open runtime's workers.mcp extensions follow the servers as they change
   assert.equal(runtime.registry.snapshot().extension("plain"), p1);
   await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { a: server } }));
   invalidateWorkerMcp();
-  await workerMcpReady();
+  await workerMcpReady(dir);
   assert.equal(runtime.registry.snapshot().extension("workers.mcp.b"), undefined, "a removed server leaves the open runtime without another open");
   assert.equal(runtime.registry.snapshot().extension("workers.mcp.a"), first.extensions[0]);
 });

@@ -6,7 +6,6 @@ import test from "node:test";
 
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-tools-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
-process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const { closeWorkerMcp } = await import("./mcp-tools.ts");
 const { offeredWorkerTool, selectWorkerTools } = await import("./worker-tools.ts");
 const { registerWorkerExtension } = await import("./worker-extensions.ts");
@@ -16,7 +15,7 @@ const configure = (servers: unknown) => writeFileSync(join(AGENT_DIR, "mcp.json"
 test("plain names select built-in tools, deduplicated and in order", async () => {
   configure({});
   try {
-    const selected = await selectWorkerTools(["grep", "read", "grep"]);
+    const selected = await selectWorkerTools(["grep", "read", "grep"], AGENT_DIR);
     assert.deepEqual(selected.map((tool) => tool.name), ["grep", "read"]);
   } finally { await closeWorkerMcp(); }
 });
@@ -24,7 +23,7 @@ test("plain names select built-in tools, deduplicated and in order", async () =>
 test("mcp__server__* expands to every connected tool of that server", async () => {
   configure({ fixture: { command: process.execPath, args: [fixture] } });
   try {
-    const selected = await selectWorkerTools(["read", "mcp__fixture__*", "mcp__fixture__echo"]);
+    const selected = await selectWorkerTools(["read", "mcp__fixture__*", "mcp__fixture__echo"], AGENT_DIR);
     assert.deepEqual(selected.map((tool) => tool.name), ["read", "mcp__fixture__echo"]);
   } finally { await closeWorkerMcp(); }
 });
@@ -32,14 +31,14 @@ test("mcp__server__* expands to every connected tool of that server", async () =
 test("an unknown name throws and lists the known ones", async () => {
   configure({});
   try {
-    await assert.rejects(selectWorkerTools(["read", "nope"]), /Tools must be selected from .*read/);
+    await assert.rejects(selectWorkerTools(["read", "nope"], AGENT_DIR), /Tools must be selected from .*read/);
   } finally { await closeWorkerMcp(); }
 });
 
 test("a server that is not connected throws and the reason names it", async () => {
   configure({ broken: { command: process.execPath, args: ["-e", "process.exit(1)"] } });
   try {
-    await assert.rejects(selectWorkerTools(["mcp__broken__*"]), /MCP server "broken" has no connected tools.*unavailable: .*broken/);
+    await assert.rejects(selectWorkerTools(["mcp__broken__*"], AGENT_DIR), /MCP server "broken" has no connected tools.*unavailable: .*broken/);
   } finally { await closeWorkerMcp(); }
 });
 
@@ -47,11 +46,11 @@ test("mcp__server__* takes only that server's tools: a server whose name continu
   const server = { command: process.execPath, args: [fixture] };
   configure({ a: server, a__b: server, "my-srv": server });
   try {
-    assert.deepEqual((await selectWorkerTools(["mcp__a__*"])).map((tool) => tool.name), ["mcp__a__echo"]);
-    assert.deepEqual((await selectWorkerTools(["mcp__a__b__*"])).map((tool) => tool.name), ["mcp__a__b__echo"]);
-    assert.deepEqual((await selectWorkerTools(["mcp__my-srv__*"])).map((tool) => tool.name), ["mcp__my_srv__echo"]);
-    assert.deepEqual((await selectWorkerTools(["mcp__my_srv__*"])).map((tool) => tool.name), ["mcp__my_srv__echo"]);
-    await assert.rejects(selectWorkerTools(["mcp__my__*"]), /MCP server "my" has no connected tools/);
+    assert.deepEqual((await selectWorkerTools(["mcp__a__*"], AGENT_DIR)).map((tool) => tool.name), ["mcp__a__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__a__b__*"], AGENT_DIR)).map((tool) => tool.name), ["mcp__a__b__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__my-srv__*"], AGENT_DIR)).map((tool) => tool.name), ["mcp__my_srv__echo"]);
+    assert.deepEqual((await selectWorkerTools(["mcp__my_srv__*"], AGENT_DIR)).map((tool) => tool.name), ["mcp__my_srv__echo"]);
+    await assert.rejects(selectWorkerTools(["mcp__my__*"], AGENT_DIR), /MCP server "my" has no connected tools/);
   } finally { await closeWorkerMcp(); }
 });
 
@@ -60,7 +59,7 @@ test("a tool name that falls under another server's namespace is hashed, whichev
   for (const [first, second] of [["0", "400"], ["400", "0"]]) {
     configure({ a: server({ FIXTURE_TOOL: "b__echo", FIXTURE_DELAY_MS: first! }), a__b: server({ FIXTURE_DELAY_MS: second! }) });
     try {
-      const [own, other] = [await selectWorkerTools(["mcp__a__*"]), await selectWorkerTools(["mcp__a__b__*"])];
+      const [own, other] = [await selectWorkerTools(["mcp__a__*"], AGENT_DIR), await selectWorkerTools(["mcp__a__b__*"], AGENT_DIR)];
       assert.deepEqual(other.map((tool) => tool.name), ["mcp__a__b__echo"]);
       assert.match(own[0]!.name, /^mcp__a__b__echo_[0-9a-f]{8}$/);
     } finally { await closeWorkerMcp(); }
@@ -71,9 +70,9 @@ test("built-in names are selected without waiting for a server still connecting"
   configure({ slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "1500" } } });
   try {
     const started = Date.now();
-    assert.deepEqual((await selectWorkerTools(["read"])).map((tool) => tool.name), ["read"]);
+    assert.deepEqual((await selectWorkerTools(["read"], AGENT_DIR)).map((tool) => tool.name), ["read"]);
     assert.ok(Date.now() - started < 1500);
-    assert.deepEqual((await selectWorkerTools(["mcp__slow__echo"])).map((tool) => tool.name), ["mcp__slow__echo"], "an MCP name waits for its server");
+    assert.deepEqual((await selectWorkerTools(["mcp__slow__echo"], AGENT_DIR)).map((tool) => tool.name), ["mcp__slow__echo"], "an MCP name waits for its server");
   } finally { await closeWorkerMcp(); }
 });
 

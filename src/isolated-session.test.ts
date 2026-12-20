@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fauxProvider } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { bridgeRuntime } from "./isolated-session.ts";
 
 test("bridgeRuntime checks all provider models via hasConfiguredAuth and falls back to getApiKeyAndHeaders when auth cache lags", async () => {
@@ -17,7 +18,7 @@ test("bridgeRuntime checks all provider models via hasConfiguredAuth and falls b
     stream: faux.provider.stream,
     streamSimple: faux.provider.streamSimple,
   } as any;
-  const runtime = await bridgeRuntime(source);
+  const runtime = await bridgeRuntime(ModelRuntime, source);
   const provider = runtime.getProvider("p")!;
   assert.ok(provider);
   assert.deepEqual(await provider.auth.apiKey!.check!({} as any), { type: "api_key", source: "Pi session" });

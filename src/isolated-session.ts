@@ -1,13 +1,14 @@
 import { type Api, createProvider, InMemoryCredentialStore, type Model, type Usage } from "@earendil-works/pi-ai";
-import { createExtensionRuntime, type ModelRegistry, ModelRuntime, type ResourceLoader } from "@earendil-works/pi-coding-agent";
+import type { createExtensionRuntime, ModelRegistry, ModelRuntime, ResourceLoader } from "@earendil-works/pi-coding-agent";
 
 /**
  * A model runtime for isolated SDK sessions (factory runs, benchmark trials) whose providers are the session's own, so
  * extension providers and the session's credentials work there: every provider of `source` is registered as one that resolves auth and streams
- * through `source`. Nothing is read from or written to auth.json or models.json.
+ * through `source`. Nothing is read from or written to auth.json or models.json. `host` is Pi's `ModelRuntime`, passed by the
+ * extension so this package never loads a copy of pi-coding-agent of its own.
  */
-export async function bridgeRuntime(source: ModelRegistry): Promise<ModelRuntime> {
-  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+export async function bridgeRuntime(host: Pick<typeof ModelRuntime, "create">, source: ModelRegistry): Promise<ModelRuntime> {
+  const runtime = await host.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const groups = new Map<string, Model<Api>[]>();
   for (const model of source.getAll()) groups.set(model.provider, [...groups.get(model.provider) ?? [], model]);
   for (const [id, models] of groups) {
@@ -45,9 +46,12 @@ export async function bridgeRuntime(source: ModelRegistry): Promise<ModelRuntime
   return runtime;
 }
 
-/** A loader with nothing in it: no extensions (so no MCP, codemode or subagents), skills, context files or prompts. */
-export const EMPTY_LOADER: ResourceLoader = {
-  getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
+/**
+ * A loader with nothing in it: no extensions (so no MCP, codemode or subagents), skills, context files or prompts.
+ * `createRuntime` is Pi's `createExtensionRuntime`.
+ */
+export const emptyLoader = (createRuntime: typeof createExtensionRuntime): ResourceLoader => ({
+  getExtensions: () => ({ extensions: [], errors: [], runtime: createRuntime() }),
   getSkills: () => ({ skills: [], diagnostics: [] }),
   getPrompts: () => ({ prompts: [], diagnostics: [] }),
   getThemes: () => ({ themes: [], diagnostics: [] }),
@@ -58,7 +62,7 @@ export const EMPTY_LOADER: ResourceLoader = {
   getAppendSystemPromptSources: () => [],
   extendResources: () => {},
   reload: async () => {},
-};
+});
 
 /** The model `provider/id` of `runtime`, or undefined. */
 export function runtimeModel(runtime: ModelRuntime, spec: string) {

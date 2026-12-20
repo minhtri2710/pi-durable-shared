@@ -6,7 +6,6 @@ import test from "node:test";
 
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-mcp-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
-process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const { closeWorkerMcp, expand, holdWorkerMcp, releaseWorkerMcp, workerMcp, workerMcpReady } = await import("./mcp-tools.ts");
 const { closeWorkerCodemode, codemodeAgent, codemodeOf, holdWorkerCodemode, releaseWorkerCodemode, workerCodemode } = await import("./worker-codemode.ts");
 const write = (name: string, value: unknown) => writeFileSync(join(AGENT_DIR, name), JSON.stringify(value));
@@ -15,7 +14,7 @@ const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
 test("workers get every enabled server of mcp.json, and a call reaches the server", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, off: { command: process.execPath, args: [fixture], enabled: false }, noWorkers: { command: process.execPath, args: [fixture], workers: false }, brokenOff: { enabled: false, timeout: -1 }, brokenNoWorkers: { workers: false, timeout: -1 }, loose: { command: process.execPath, args: [fixture], workers: "no" } } });
   try {
-    const { extensions, tools, errors } = await workerMcpReady();
+    const { extensions, tools, errors } = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"], "off and noWorkers are switched off, so they are not started");
     assert.deepEqual(errors, ["loose: workers must be true or false"], "switched-off entries are not validated, so only the non-boolean workers is reported");
     assert.deepEqual(extensions.map((extension) => [extension.name, extension.namespace?.name]), [["workers.mcp.fixture", "mcp__fixture"]], "one namespace per server, named as its tools start");
@@ -29,7 +28,7 @@ test("workers get every enabled server of mcp.json, and a call reaches the serve
 test("CIMD config of an enabled server is validated before connecting, and a disabled one is skipped", async () => {
   write("mcp.json", { mcpServers: { cimd: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" } }, bad: { url: "https://mcp.invalid", oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } }, badOff: { url: "https://mcp.invalid", enabled: false, oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/elsewhere" } } } });
   try {
-    const { tools, errors } = await workerMcpReady();
+    const { tools, errors } = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(tools, []);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /^server "bad": .*requires oauth\.callbackUrl/);
@@ -59,12 +58,12 @@ test("an HTTP server signed in through Pi's stored OAuth tokens is usable by wor
   // Pi's store: keyed `<namespace>|<url>`, as `pi mcp login` writes it.
   write("mcp-auth.json", { [`${mcpNamespace("signed")}|${url}`]: { serverUrl: url, tokens: { access_token: "stored-token", token_type: "Bearer" } } });
   try {
-    const signed = await workerMcpReady();
+    const signed = await workerMcpReady(AGENT_DIR);
     assert.deepEqual([signed.tools.map((tool) => tool.name), signed.errors], [["mcp__signed__ping"], []]);
     assert.ok(seen.includes("Bearer stored-token"));
     await closeWorkerMcp();
     write("mcp.json", { mcpServers: { unsigned: { url: `${url}2` }, header: { url, headers: { Authorization: "Bearer other" } } } });
-    const failed = await workerMcpReady();
+    const failed = await workerMcpReady(AGENT_DIR);
     assert.deepEqual([failed.tools, failed.served], [[], []]);
     assert.deepEqual(failed.extensions.map((extension) => [extension.name, extension.tools, extension.namespace?.pending]), [["workers.mcp.header", [], undefined], ["workers.mcp.unsigned", [], undefined]], "a failed server keeps its namespace, without tools and no longer pending");
     assert.deepEqual(failed.errors.map((error) => error.split(":")[0]).sort(), ["header", "unsigned"]);
@@ -100,7 +99,7 @@ test("an expired Pi sign-in is refreshed by the worker and the rotated tokens ar
   write("mcp.json", { mcpServers: { refreshed: { url } } });
   write("mcp-auth.json", { [key]: { serverUrl: url, clientInformation: { client_id: "pi-client" }, tokens: { access_token: "old", token_type: "Bearer", refresh_token: "first" }, tokensExpireAt: Date.now() - 1000 } });
   try {
-    const connected = await workerMcpReady();
+    const connected = await workerMcpReady(AGENT_DIR);
     assert.deepEqual([connected.tools.map((tool) => tool.name), connected.errors], [["mcp__refreshed__ping"], []]);
     assert.deepEqual(refreshes, ["first"]);
     const saved = JSON.parse(readFileSync(join(AGENT_DIR, "mcp-auth.json"), "utf-8"))[key];
@@ -132,7 +131,7 @@ test("a worker without code mode has no codemode tool, with it has it beside the
   const { closeDurableRuntime, getDurableRuntime } = await import("./durable-runtime.ts");
   const { CodingTools } = await import("@earendil-works/pi-durable/tools");
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
-  const connected = await workerMcpReady();
+  const connected = await workerMcpReady(AGENT_DIR);
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
   try {
     const runtime = await getDurableRuntime(ctx, "pi-codemode-modes-test", [CodingTools, ...connected.extensions, workerCodemode()] as any);
@@ -161,7 +160,7 @@ test("a worker's code mode script calls an MCP tool, and a beforeTool hook sees 
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   const seen: { name: string; nested: boolean }[] = [];
   const spy = defineExtension({ name: "spy", hooks: [hook(ToolTask, { beforeTool: async (call: any) => { seen.push({ name: call.name, nested: call.parent !== undefined }); return undefined; } })] });
-  const connected = await workerMcpReady();
+  const connected = await workerMcpReady(AGENT_DIR);
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
   try {
     const runtime = await getDurableRuntime(ctx, "pi-mcp-codemode-test", [...connected.extensions, workerCodemode(), spy] as any);
@@ -182,7 +181,7 @@ test("several servers are separate namespaces in a fixed order, and one script c
   const { closeDurableRuntime, getDurableRuntime } = await import("./durable-runtime.ts");
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   write("mcp.json", { mcpServers: { zeta: { command: process.execPath, args: [fixture] }, alpha: { command: process.execPath, args: [fixture], description: "first" } } });
-  const connected = await workerMcpReady();
+  const connected = await workerMcpReady(AGENT_DIR);
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
   try {
     assert.deepEqual(connected.extensions.map((extension) => [extension.name, extension.namespace?.name, extension.namespace?.description]),
@@ -204,7 +203,7 @@ test("several servers are separate namespaces in a fixed order, and one script c
 test("a server that dies during a call fails that call at once, and the next call connects it again instead of hanging", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {
-    const echo = (await workerMcpReady()).tools[0] as any;
+    const echo = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
     const within = <T>(promise: Promise<T>) => Promise.race([promise, new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("hung")), 5000))]);
     assert.deepEqual((await echo.execute({ text: "ok" }, {}, {})).output, [{ type: "text", text: "echo: ok" }]);
     await assert.rejects(within(echo.execute({ text: "die" }, {}, {})), (error: Error) => error.message !== "hung");
@@ -217,7 +216,7 @@ test("a server that dies during a call fails that call at once, and the next cal
 test("a server that cannot start is reported and leaves the others usable", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, broken: { command: "/nonexistent/server" }, secret: { url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer ${NO_SUCH_VARIABLE_FOR_TEST}" } } } });
   try {
-    const { tools, errors } = await workerMcpReady();
+    const { tools, errors } = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(tools.map((tool) => tool.name), ["mcp__fixture__echo"]);
     assert.deepEqual(errors.map((error) => error.split(":")[0]).sort(), ["broken", "secret"]);
     assert.match(errors.find((error) => error.startsWith("secret"))!, /NO_SUCH_VARIABLE_FOR_TEST is not set/);
@@ -228,7 +227,7 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
   write("mcp.json", { mcpServers: { reader: { command: process.execPath, args: [fixture], env: { FIXTURE_READ_ONLY: "1" } }, writer: { command: process.execPath, args: [fixture] } } });
   const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")];
   try {
-    const { tools } = await workerMcpReady();
+    const { tools } = await workerMcpReady(AGENT_DIR);
     assert.deepEqual([...shared.readOnly], ["mcp__reader__echo"]);
     assert.deepEqual(tools.map((tool) => /runs without approval/.test(tool.description)), [true, false]);
   } finally { await closeWorkerMcp(); }
@@ -238,7 +237,7 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
 test("a tool whose parameter names providers reject is deferred, so only scripts reach it; a plain one stays declared", async () => {
   write("mcp.json", { mcpServers: { odd: { command: process.execPath, args: [fixture], env: { FIXTURE_ODD_PARAM: "1" } }, plain: { command: process.execPath, args: [fixture] } } });
   try {
-    const { tools } = await workerMcpReady();
+    const { tools } = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(tools.map((tool) => [tool.name, tool.deferred === true]), [["mcp__odd__echo", true], ["mcp__plain__echo", false]]);
     const result = await (tools[0] as any).execute({ text: "hi" }, {}, {});
     assert.deepEqual(result.output, [{ type: "text", text: "echo: hi" }], "still callable");
@@ -248,7 +247,7 @@ test("a tool whose parameter names providers reject is deferred, so only scripts
 test("a script's result holds the limited content and no raw blocks or _meta", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {
-    const tool = (await workerMcpReady()).tools[0] as any;
+    const tool = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
     const result = await tool.execute({ text: "hi" }, {}, {});
     assert.deepEqual(result.structuredOutput, { content: result.output });
     assert.equal("_meta" in result.structuredOutput, false);
@@ -261,7 +260,7 @@ test("a write to Pi's OAuth store that fails leaves the stored file and no tempo
   const file = join(AGENT_DIR, "mcp-auth.json");
   write(file, JSON.stringify({ kept: { serverUrl: "u" } }));
   // Between the read and the write the file becomes a non-empty directory, so the rename over it fails.
-  assert.throws(() => withFile((states) => { rmSync(file); mkdirSync(join(file, "x"), { recursive: true }); states.added = { serverUrl: "v" } as never; return { result: undefined, write: true }; }));
+  assert.throws(() => withFile(AGENT_DIR, (states) => { rmSync(file); mkdirSync(join(file, "x"), { recursive: true }); states.added = { serverUrl: "v" } as never; return { result: undefined, write: true }; }));
   assert.deepEqual(readdirSync(AGENT_DIR).filter((name) => name.endsWith(".tmp")), []);
   rmSync(file, { recursive: true, force: true });
 });
@@ -272,13 +271,13 @@ test("a module loaded again, as by /reload, shares the MCP connections and the c
   const mcp = await again("./mcp-tools.ts"), codemode = await again("./worker-codemode.ts");
   try {
     assert.notEqual(mcp.workerMcp, workerMcp, "a separate module instance");
-    assert.equal(mcp.workerMcp(), workerMcp());
+    assert.equal(mcp.workerMcp(AGENT_DIR), workerMcp(AGENT_DIR));
     assert.equal(codemode.workerCodemode(), workerCodemode());
     // Closing through one instance closes the shared set: the next connect, from either, is a new one.
-    const before = workerMcp();
+    const before = workerMcp(AGENT_DIR);
     await mcp.closeWorkerMcp();
-    assert.notEqual(workerMcp(), before);
-    assert.equal(mcp.workerMcp(), workerMcp());
+    assert.notEqual(workerMcp(AGENT_DIR), before);
+    assert.equal(mcp.workerMcp(AGENT_DIR), workerMcp(AGENT_DIR));
   } finally { await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
 
@@ -286,12 +285,12 @@ test("the shared connections and sandbox close when the last session holding the
   try {
     holdWorkerMcp("pi-swarm:a"); holdWorkerCodemode("pi-swarm:a");
     holdWorkerMcp("pi-teamwork:b"); holdWorkerCodemode("pi-teamwork:b");
-    const connections = workerMcp(), sandbox = workerCodemode();
+    const connections = workerMcp(AGENT_DIR), sandbox = workerCodemode();
     await releaseWorkerMcp("pi-swarm:a"); await releaseWorkerCodemode("pi-swarm:a");
-    assert.equal(workerMcp(), connections, "another session still holds them");
+    assert.equal(workerMcp(AGENT_DIR), connections, "another session still holds them");
     assert.equal(workerCodemode(), sandbox);
     await releaseWorkerMcp("pi-teamwork:b"); await releaseWorkerCodemode("pi-teamwork:b");
-    assert.notEqual(workerMcp(), connections);
+    assert.notEqual(workerMcp(AGENT_DIR), connections);
     assert.notEqual(workerCodemode(), sandbox);
   } finally { await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
@@ -299,13 +298,13 @@ test("the shared connections and sandbox close when the last session holding the
 test("an enabled server that fails to start is reported, and the set is opened again after a while, keeping the servers that connected", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: "/nonexistent/server" } } });
   try {
-    const first = await workerMcpReady();
+    const first = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(first.errors.map((error) => error.split(":")[0]), ["later"]);
-    assert.equal(await workerMcp(), first, "not before the retry delay");
+    assert.equal(await workerMcp(AGENT_DIR), first, "not before the retry delay");
     write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, later: { command: process.execPath, args: [fixture] } } });
     const { invalidateWorkerMcp } = await import("./mcp-tools.ts");
     invalidateWorkerMcp();
-    const second = await workerMcpReady();
+    const second = await workerMcpReady(AGENT_DIR);
     assert.deepEqual([second.errors, second.tools.map((tool) => tool.name)], [[], ["mcp__fixture__echo", "mcp__later__echo"]]);
     assert.equal(second.links.find((link) => first.links.includes(link)), first.links[0], "the connected server is kept, not opened again");
   } finally { await closeWorkerMcp(); }
@@ -316,7 +315,7 @@ test("the OAuth store reads only the namespaced key: a token under the bare URL 
   const { mcpNamespace } = await import("@earendil-works/pi-mcp");
   const url = "https://mcp.example/v1", file = join(AGENT_DIR, "mcp-auth.json");
   const state = (token: string) => ({ serverUrl: url, tokens: { access_token: token, token_type: "Bearer" } });
-  const provider = () => workerAuthProvider("remote", { url }, (text) => text);
+  const provider = () => workerAuthProvider(AGENT_DIR, "remote", { url }, (text) => text);
   writeFileSync(file, JSON.stringify({ [new URL(url).href]: state("bare") }));
   assert.equal(await provider().token(), undefined);
   writeFileSync(file, JSON.stringify({ [new URL(url).href]: state("bare"), [`${mcpNamespace("remote")}|${new URL(url).href}`]: state("namespaced") }));
@@ -332,7 +331,7 @@ test("a write to a symlinked OAuth store keeps the link and changes the real fil
   writeFileSync(join(real, "auth.json"), "{}");
   rmSync(file, { force: true });
   symlinkSync(join(real, "auth.json"), file);
-  withFile((states) => { states.added = { serverUrl: "v" } as never; return { result: undefined, write: true }; });
+  withFile(AGENT_DIR, (states) => { states.added = { serverUrl: "v" } as never; return { result: undefined, write: true }; });
   assert.ok(lstatSync(file).isSymbolicLink());
   assert.ok("added" in JSON.parse(readFileSync(join(real, "auth.json"), "utf8")));
   assert.deepEqual(readdirSync(real), ["auth.json"]);
@@ -366,7 +365,7 @@ test("hidden MCP tools are skipped, auth.provider tokens are sent, and codemode 
   });
   setWorkerMcpAuthResolver(async (provider) => provider === "acme" ? "provider-secret" : undefined);
   try {
-    const connected = await workerMcpReady();
+    const connected = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(connected.tools.map((t) => t.name), ["mcp__provider_srv__keep"]);
     assert.ok(authSeen.includes("Bearer provider-secret"));
     await closeWorkerMcp();
@@ -410,7 +409,7 @@ test("a wildcard toolExposure hides matching tools, and http with auth is reject
     badExposure: { command: process.execPath, args: [fixture], exposure: "nope" },
   } });
   try {
-    const connected = await workerMcpReady();
+    const connected = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(connected.errors.map((error) => error.split(":")[0]).sort(), ['server "badExposure"', 'server "blank"', 'server "remote"']);
     assert.match(connected.errors.find((error) => error.startsWith('server "remote"')) ?? "", /auth requires an https URL/);
   } finally { await closeWorkerMcp(); }
@@ -421,16 +420,16 @@ test("an invalidation while a server is connecting is applied by the next call, 
   const slow = { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "300" } };
   write("mcp.json", { mcpServers: { fixture: slow } });
   try {
-    const first = await workerMcp();
+    const first = await workerMcp(AGENT_DIR);
     assert.deepEqual([first.connecting, first.extensions[0]?.namespace?.pending], [["fixture"], true], "returned while it connects");
     const connecting = first.extensions[0];
     invalidateWorkerMcp();
     write("mcp.json", { mcpServers: { fixture: slow, later: { command: process.execPath, args: [fixture] } } });
-    assert.equal((await workerMcp()).extensions[0], connecting, "the unchanged server still connecting is not started again");
-    const second = await workerMcpReady();
+    assert.equal((await workerMcp(AGENT_DIR)).extensions[0], connecting, "the unchanged server still connecting is not started again");
+    const second = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(second.served.map((item) => item.name), ["fixture", "later"]);
     invalidateWorkerMcp();
-    assert.deepEqual((await workerMcp()).links, second.links, "connected servers are kept");
+    assert.deepEqual((await workerMcp(AGENT_DIR)).links, second.links, "connected servers are kept");
   } finally { await closeWorkerMcp(); }
 });
 
@@ -468,7 +467,7 @@ test("classifyMcpError labels transient, needs-human and bad-argument failures a
 test("a call that fails is labelled with how to recover, keeping the server's own message", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {
-    const echo = (await workerMcpReady()).tools[0] as any;
+    const echo = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
     await assert.rejects(echo.execute({ text: "die" }, {}, {}), (error: Error) => /^\[TRANSIENT\] /.test(error.message) && error.cause instanceof Error && error.message.endsWith(error.cause.message));
   } finally { await closeWorkerMcp(); }
 });
@@ -510,7 +509,7 @@ test("a client whose session expired is closed when its replacement connects, no
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   write("mcp.json", { mcpServers: { session: { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`, headers: { Authorization: "Bearer test" } } } });
   try {
-    const ping = (await workerMcpReady()).tools[0] as any;
+    const ping = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
     assert.deepEqual((await ping.execute({}, {}, {})).output, [{ type: "text", text: "pong s1" }]);
     expired = "s1";
     assert.deepEqual((await ping.execute({}, {}, {})).output, [{ type: "text", text: "pong s2" }], "the expired session is replaced by a new one");
@@ -537,13 +536,13 @@ async function scriptWorker(name: string, code: string) {
   const { workerAgentOptions } = await import("./worker-prompts.ts");
   const { fauxAssistantMessage, fauxProvider, fauxToolCall } = await import("@earendil-works/pi-ai");
   const ctx = { cwd: AGENT_DIR, sessionManager: { getSessionId: () => `memory-${crypto.randomUUID()}`, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } } as any;
-  const runtime = await getDurableRuntime(ctx, name, [...(await workerMcp()).extensions, workerCodemode()] as any);
+  const runtime = await getDurableRuntime(ctx, name, [...(await workerMcp(AGENT_DIR)).extensions, workerCodemode()] as any);
   const faux = fauxProvider();
   runtime.models.setProvider(faux.provider);
   faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
   const model = faux.getModel();
-  const agent = await workerAgentOptions(runtime, { model: { provider: model.provider, modelId: model.id }, thinkingLevel: "off", cwd: AGENT_DIR, instructions: "go", codemode: { enabled: true, only: false } });
-  const connecting = (await workerMcp()).connecting;
+  const agent = await workerAgentOptions(runtime, { model: { provider: model.provider, modelId: model.id }, thinkingLevel: "off", cwd: AGENT_DIR, agentDir: AGENT_DIR, instructions: "go", codemode: { enabled: true, only: false } });
+  const connecting = (await workerMcp(AGENT_DIR)).connecting;
   const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent } as any, BACKGROUND_CONTEXT);
   const run = async () => {
     await (await worker.submit({ type: "input", content: "go" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
@@ -579,10 +578,10 @@ test("a script's call to a server that fails while it waits ends with the server
 test("workerMcp reconciles automatically when mcp.json is edited on disk without invalidateWorkerMcp, keeping unchanged connections", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {
-    const first = await workerMcpReady();
+    const first = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(first.served.map((item) => item.name), ["fixture"]);
     write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, added: { command: process.execPath, args: [fixture] } } });
-    const second = await workerMcpReady();
+    const second = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(second.served.map((item) => item.name), ["added", "fixture"]);
     assert.equal(second.links.find((link) => first.links.includes(link)), first.links[0], "unchanged server stays connected");
   } finally { await closeWorkerMcp(); }
@@ -609,11 +608,11 @@ test("workerMcp retries a failed OAuth server immediately when mcp-auth.json cha
   rmSync(authFile, { force: true });
   write("mcp.json", { mcpServers: { "oauth-srv": { url } } });
   try {
-    const first = await workerMcpReady();
+    const first = await workerMcpReady(AGENT_DIR);
     assert.equal(first.served.length, 0);
     assert.match(first.errors[0] ?? "", /needs sign-in/);
     writeFileSync(authFile, JSON.stringify({ [`${mcpNamespace("oauth-srv")}|${new URL(url).href}`]: { serverUrl: url, tokens: { access_token: "fresh-oauth-token", token_type: "Bearer" } } }));
-    const second = await workerMcpReady();
+    const second = await workerMcpReady(AGENT_DIR);
     assert.deepEqual(second.errors, []);
     assert.deepEqual(second.tools.map((t) => t.name), ["mcp__oauth_srv__whoami"]);
   } finally {

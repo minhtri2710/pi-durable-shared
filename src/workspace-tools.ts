@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type BashOperations, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { BashOperations, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Sandbox } from "./sandbox.ts";
 
 /**
@@ -24,9 +24,19 @@ export async function confined(root: string, path: string) {
   return real;
 }
 
-const BUILDERS: Record<string, (cwd: string) => ToolDefinition<any, any>> = { read: createReadToolDefinition, grep: createGrepToolDefinition, find: createFindToolDefinition, ls: createLsToolDefinition, edit: createEditToolDefinition, write: createWriteToolDefinition };
+/** Pi's tool builders {@link confinedTool} uses, passed by the extension so this package never loads a copy of pi-coding-agent of its own. */
+export type PiToolBuilders = {
+  createBashToolDefinition: typeof createBashToolDefinition;
+  createReadToolDefinition: typeof createReadToolDefinition;
+  createGrepToolDefinition: typeof createGrepToolDefinition;
+  createFindToolDefinition: typeof createFindToolDefinition;
+  createLsToolDefinition: typeof createLsToolDefinition;
+  createEditToolDefinition: typeof createEditToolDefinition;
+  createWriteToolDefinition: typeof createWriteToolDefinition;
+};
+const BUILDERS = { read: "createReadToolDefinition", grep: "createGrepToolDefinition", find: "createFindToolDefinition", ls: "createLsToolDefinition", edit: "createEditToolDefinition", write: "createWriteToolDefinition" } as const satisfies Record<string, keyof PiToolBuilders>;
 /** The file tools {@link confinedTool} confines; it also takes `bash`. */
-export const FILE_TOOLS = Object.keys(BUILDERS);
+export const FILE_TOOLS: readonly string[] = Object.keys(BUILDERS);
 
 /** Bash operations that run every command in `sandbox` (see sandbox.ts), with its output streamed as it comes. */
 function sandboxBash(sandbox: Sandbox): BashOperations {
@@ -45,15 +55,15 @@ function sandboxBash(sandbox: Sandbox): BashOperations {
 }
 
 /**
- * Pi's own tool `name` for `sandbox`'s workspace: a file tool with every path it is given confined to the checkout first,
- * or bash with every command run in the sandbox.
+ * Pi's own tool `name` for `sandbox`'s workspace, built with `builders`: a file tool with every path it is given confined to
+ * the checkout first, or bash with every command run in the sandbox.
  */
-export function confinedTool(name: string, sandbox: Sandbox): ToolDefinition<any, any> {
+export function confinedTool(builders: PiToolBuilders, name: string, sandbox: Sandbox): ToolDefinition<any, any> {
   const root = sandbox.workspace.work;
-  if (name === "bash") return createBashToolDefinition(root, { operations: sandboxBash(sandbox), exposeSessionEnvironment: false });
-  const build = BUILDERS[name];
-  if (!build) throw new Error(`no file tool ${name}`);
-  const tool = build(root);
+  if (name === "bash") return builders.createBashToolDefinition(root, { operations: sandboxBash(sandbox), exposeSessionEnvironment: false });
+  const builder = Object.hasOwn(BUILDERS, name) ? BUILDERS[name as keyof typeof BUILDERS] : undefined;
+  if (!builder) throw new Error(`no file tool ${name}`);
+  const tool: ToolDefinition<any, any> = builders[builder](root);
   return {
     ...tool,
     async execute(id, params: Record<string, unknown>, signal, onUpdate, ctx) {
