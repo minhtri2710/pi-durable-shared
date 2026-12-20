@@ -92,6 +92,23 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+      # Boots one sandbox VM before the suite, so a host that cannot run it fails fast and names why: GONDOLIN_DEBUG
+      # makes Gondolin report the krun runner's stderr, and only those lines are printed.
+      - name: Check the sandbox boots
+        timeout-minutes: 10
+        env:
+          GONDOLIN_DEBUG: protocol
+        run: |
+          timeout 300 node --input-type=module -e '
+            const log = console.log;
+            console.log = (...args) => { const line = args.join(" "); if (line.startsWith("[qemu] ")) log(line); };
+            const { sandboxProblem } = await import(process.cwd() + "/dist/sandbox.js");
+            const problem = await sandboxProblem();
+            if (problem) { log("::error::" + problem); process.exit(1); }
+            log("the sandbox boots");
+            process.exit(0);
+          '
+
       # The same files as npm test; every test must run and pass, none skipped. TAP prints each failure as it happens,
       # so a run that hangs afterwards still shows why; the step timeout bounds such a hang.
       - name: Test
