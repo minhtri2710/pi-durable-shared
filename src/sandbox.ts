@@ -2,9 +2,12 @@ import { constants } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHttpHooks, ensureImageSelector, loadGuestAssets, ReadonlyProvider, RealFSProvider, VM } from "@earendil-works/gondolin";
+import type { VM } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
 import { processState } from "./process-state.ts";
+
+/** Loaded on first boot: Gondolin takes about 65 ms to load, and extensions import this module at startup for its helpers. */
+const gondolin = () => import("@earendil-works/gondolin");
 
 const IMAGE = "alpine-base:latest";
 /** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
@@ -55,6 +58,7 @@ const imageCache = processState("pi-durable-shared.sandbox-image", () => ({
 function guestImage() {
   if (!imageCache.prepared) {
     const pending = (async () => {
+      const { createHttpHooks, ensureImageSelector, loadGuestAssets, VM } = await gondolin();
       const image = await ensureImageSelector(IMAGE);
       const dir = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-durable-shared", "gondolin");
       const disk = join(dir, `${image.buildId ?? "image"}-${PACKAGES.join("-")}.raw`);
@@ -153,6 +157,7 @@ export class Sandbox {
   #boot() {
     return this.#vm ??= (async () => {
       const { imagePath, disk } = await guestImage();
+      const { createHttpHooks, ReadonlyProvider, RealFSProvider, VM } = await gondolin();
       this.#temp = await mkdtemp(join(tmpdir(), "pi-sandbox-"));
       const root = join(this.#temp, "root.raw");
       await copyFile(disk, root, constants.COPYFILE_FICLONE);
