@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { clearModelBusy, demoteModel, fallbackModel, formatLevelsPrompt, formatModelFallback, isTransientModelError, markModelBusy, MODEL_COOLDOWN_MS, MODEL_LOAD_TTL_MS, modelLoad, onModelFallback, parseLevels, reportModelFallback, readLevels, registerLevelsProvider, resetDemotedModels, resetModelLoad, resolveLevel } from "./levels.ts";
+import { clearModelBusy, demoteModel, fallbackModel, formatLevelsPrompt, formatModelFallback, isTransientModelError, markModelBusy, MODEL_COOLDOWN_MS, MODEL_LOAD_TTL_MS, modelLoad, onModelFallback, parseLevels, reportModelFallback, readLevels, registerLevelsProvider, reservePick, resetDemotedModels, resetModelLoad, resolveLevel } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
@@ -265,6 +265,19 @@ test("resolveLevel reserve: false previews without reserving a pick load slot", 
     assert.equal(resolveLevel(reg, "hard", levels, { reserve: false })?.spec, "p/b");
     assert.equal(modelLoad().get("p/b"), undefined, "second preview still leaves p/b unreserved");
   } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("reservePick counts a pick until released, and a conversation starting on the model takes its place", () => {
+  resetModelLoad();
+  try {
+    const release = reservePick("p/a");
+    reservePick("p/a");
+    assert.equal(modelLoad().get("p/a"), 2);
+    release();
+    assert.equal(modelLoad().get("p/a"), 1);
+    markModelBusy("conversation", "p/a");
+    assert.equal(modelLoad().get("p/a"), 1, "the conversation replaced the remaining pick");
+  } finally { resetModelLoad(); }
 });
 
 test("fallbackModel options.skip excludes matching entries without skipping other candidates", () => {

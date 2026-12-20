@@ -137,9 +137,17 @@ function orderedEntries(entries: readonly LevelEntry[], now = Date.now()): Level
     .map((item) => item.entry);
 }
 
-/** Counts a pick until its conversation's requests take over, so picks made together before any request spread too. */
+/**
+ * Counts a pick of `spec` as load until its conversation's requests take over, or for MODEL_PICK_TTL_MS, so picks made
+ * together before any request spread too. Returns the release, for a pick whose worker never starts.
+ */
+export function reservePick(spec: string): () => void {
+  const key = PICK + ++load.seq;
+  markModelBusy(key, spec, MODEL_PICK_TTL_MS);
+  return () => clearModelBusy(key);
+}
 function picked(usable: ResolvedLevel): ResolvedLevel {
-  markModelBusy(PICK + ++load.seq, usable.spec, MODEL_PICK_TTL_MS);
+  reservePick(usable.spec);
   return usable;
 }
 
