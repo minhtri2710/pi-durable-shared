@@ -87,6 +87,8 @@ jobs:
             fi
           fi
           if [ ! -r "$dev" ] || [ ! -w "$dev" ]; then echo "::error::$dev is still inaccessible"; exit 1; fi
+          stat -c '%A %U:%G' "$dev"; getfacl -p "$dev" 2>/dev/null; id
+          node -e 'require("fs").closeSync(require("fs").openSync("/dev/kvm", "r+")); console.log("node opens /dev/kvm")'
 
       - run: npm ci
       - run: npm run typecheck
@@ -99,6 +101,7 @@ jobs:
         env:
           GONDOLIN_DEBUG: protocol
         run: |
+          stat -c '%A %U:%G' /dev/kvm; getfacl -p /dev/kvm 2>/dev/null
           timeout 300 node --input-type=module -e '
             const log = console.log;
             console.log = (...args) => { const line = args.join(" "); if (line.startsWith("[qemu] ")) log(line); };
