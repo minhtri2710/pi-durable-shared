@@ -37,14 +37,19 @@ function maxWorkers() {
 const slots = processState("pi-worker-codemode.queue", () => createSemaphore(maxWorkers));
 
 // On globalThis, not module-local: a reloaded module must find the sandbox, not make a second.
-const shared = processState("pi-worker-codemode", () => ({} as { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string>; inlineBudget?: number }));
+const shared = processState("pi-worker-codemode", () => ({} as { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string>; inlineBudget?: () => number | undefined }));
 
 /**
- * Records the `codemode.inlineBudget` the sandbox is created with: the one setting of Pi's that belongs to the shared
- * sandbox, not to a worker. A sandbox already open keeps the budget it was created with; the next one takes this.
+ * Sets where the sandbox reads Pi's `codemode.inlineBudget` when it is created: the one setting of Pi's that belongs to
+ * the shared sandbox, not to a worker; the last caller wins. A sandbox already open keeps the budget it was created with.
  */
-export function configureWorkerCodemode(settings: { inlineBudget?: number }) {
-  shared.inlineBudget = settings.inlineBudget;
+export function configureWorkerCodemode(inlineBudget: () => number | undefined) {
+  shared.inlineBudget = inlineBudget;
+}
+
+function budget() {
+  // A getter reading a stale context leaves the default budget.
+  try { return shared.inlineBudget?.(); } catch { return undefined; }
 }
 
 /**
@@ -64,8 +69,8 @@ export function queued(extension: Extension<ToolRegistration>, semaphore: Semaph
 
 /** The code mode extension every runtime installs, over one sandbox per process, created with the budget `configureWorkerCodemode` recorded. */
 export function workerCodemode() {
-  const inlineBudget = shared.inlineBudget;
   shared.current ??= (() => {
+    const inlineBudget = budget();
     const sandbox = new CodemodeSandbox({ memoryLimitBytes: DEFAULT_HEAP_BYTES });
     return {
       sandbox,
