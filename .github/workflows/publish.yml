@@ -101,8 +101,9 @@ jobs:
         env:
           GONDOLIN_DEBUG: protocol
         run: |
-          stat -c '%A %U:%G' /dev/kvm; getfacl -p /dev/kvm 2>/dev/null
-          timeout 300 node --input-type=module -e '
+          command -v strace || { echo "::error::no strace"; exit 1; }
+          status=0
+          strace -f -qq -e trace=open,openat -P /dev/kvm -o "$RUNNER_TEMP/kvm.strace" timeout 300 node --input-type=module -e '
             const log = console.log;
             console.log = (...args) => { const line = args.join(" "); if (line.startsWith("[qemu] ")) log(line); };
             const { sandboxProblem } = await import(process.cwd() + "/dist/sandbox.js");
@@ -110,7 +111,9 @@ jobs:
             if (problem) { log("::error::" + problem); process.exit(1); }
             log("the sandbox boots");
             process.exit(0);
-          '
+          ' || status=$?
+          cat "$RUNNER_TEMP/kvm.strace"
+          exit "$status"
 
       # The same files as npm test; every test must run and pass, none skipped. TAP prints each failure as it happens,
       # so a run that hangs afterwards still shows why; the step timeout bounds such a hang.
