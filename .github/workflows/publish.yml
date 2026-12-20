@@ -92,12 +92,14 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
-      # The same files as npm test; every test must run and pass, none skipped.
+      # The same files as npm test; every test must run and pass, none skipped. TAP prints each failure as it happens,
+      # so a run that hangs afterwards still shows why; the step timeout bounds such a hang.
       - name: Test
+        timeout-minutes: 20
         run: |
           [ -z "${PI_SANDBOX_GUEST:-}" ] || { echo "::error::PI_SANDBOX_GUEST is set"; exit 1; }
           tap="$RUNNER_TEMP/test.tap"
-          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$tap" src/*.test.ts
+          node --test --test-reporter=tap src/*.test.ts | tee "$tap"
           for line in '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
             grep -qx "$line" "$tap" || { echo "::error::expected '$line'"; tail -n 9 "$tap"; exit 1; }
           done
