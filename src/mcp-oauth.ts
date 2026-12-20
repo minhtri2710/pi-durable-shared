@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { createMcpAuthProvider, McpRefreshLockBusyError, type McpAuthProvider, type McpOAuthServerStore, type McpOAuthSettings, type McpOAuthState } from "@earendil-works/pi-mcp/oauth";
-import lockfile from "proper-lockfile";
+
+// Loaded on first use: proper-lockfile installs signal-exit's process listeners when it loads, and each extension has its
+// own copy of this package, so loading it with the module would add a set to every Pi start that never signs in.
+const require = createRequire(import.meta.url);
+const lockfile = (): typeof import("proper-lockfile") => require("proper-lockfile");
 
 /**
  * Pi's OAuth sign-in for remote MCP servers, read and refreshed from a worker's own connection. Pi keeps it in
@@ -45,7 +50,7 @@ export function withFile<T>(agentDir: string, change: (states: States) => { resu
 }
 function lockSync(file: string) {
   for (let attempt = 1; ; attempt++) {
-    try { return lockfile.lockSync(file); } catch (error) {
+    try { return lockfile().lockSync(file); } catch (error) {
       if ((error as { code?: string }).code !== "ELOCKED" || attempt === FILE_LOCK_ATTEMPTS) throw error;
       // Synchronous, as the store's callers are.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, FILE_LOCK_DELAY_MS);
@@ -63,7 +68,7 @@ function storeFor(agentDir: string, name: string, serverUrl: string): McpOAuthSe
       const dir = agentDir;
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
-      const release = await lockfile.lock(join(dir, `mcp-auth-refresh-${hash}`), {
+      const release = await lockfile().lock(join(dir, `mcp-auth-refresh-${hash}`), {
         realpath: false, stale: REFRESH_LOCK_STALE_MS,
         retries: { retries: REFRESH_LOCK_WAIT_MS / REFRESH_LOCK_RETRY_MS, factor: 1, minTimeout: REFRESH_LOCK_RETRY_MS, maxTimeout: REFRESH_LOCK_RETRY_MS },
         onCompromised: () => {},
