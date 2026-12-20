@@ -11,7 +11,7 @@ const LONG = Array.from({ length: 60 }, (_, index) => `echo line-${index + 1}`).
 
 function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {}) {
   let items = initial, changed: (() => void) | undefined, unsubscribed = false;
-  const calls = { decided: [] as unknown[], stopped: [] as string[], notices: [] as string[], details: [] as string[], unwatched: [] as string[], hosted: [] as string[] };
+  const calls = { blocked: [] as unknown[], decided: [] as unknown[], stopped: [] as string[], notices: [] as string[], details: [] as string[], unwatched: [] as string[], hosted: [] as string[] };
   const shows = new Map<string, (update: DetailUpdate) => void>();
   const spec: PaneSpec<Item[], Item> = {
     host: "demo", noun: "item", listRows: 5, nonInteractive: "needs a tui", emptyNotice: "none",
@@ -31,7 +31,8 @@ function harness(initial: Item[], overrides: Partial<PaneSpec<Item[], Item>> = {
     let closed = false;
     const ui = {
       notify: (message: string) => calls.notices.push(message),
-      custom: async (factory: Function) => {
+      custom: async (factory: Function, options: { blocked?: unknown }) => {
+        calls.blocked.push(options.blocked);
         const tui = { terminal: { rows }, requestRender: () => {} };
         const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
         const pane = factory(tui, theme, new KeybindingsManager(TUI_KEYBINDINGS), () => { closed = true; });
@@ -209,5 +210,36 @@ test("a decision that finishes after the pane closed does not load the closed pa
   const before = loads;
   finish("delivered"); await tick(); await tick();
   assert.equal(loads, before);
+});
+
+test("a body taller than the pane shows which lines are on screen, and one that fits shows none", async () => {
+  const many = Array.from({ length: 50 }, (_, index) => "body-" + (index + 1));
+  const h = harness([item("a")], { body: () => many });
+  await h.run(async (pane) => {
+    const [, from, to] = pane.render(100).join("\n").match(/lines (\d+)-(\d+)\/50/) ?? assert.fail("no position");
+    assert.equal(from, "1");
+    assert.ok(pane.render(100).join("\n").includes("body-" + to));
+    pane.handleInput(PAGE_DOWN);
+    const [, nextFrom] = pane.render(100).join("\n").match(/lines (\d+)-\d+\/50/) ?? assert.fail("no position");
+    assert.ok(Number(nextFrom) > 1 && Number(nextFrom) <= Number(to) + 1);
+    for (const line of pane.render(100)) assert.match(line, /^[╭│├╰].*[╮│┤╯]$/);
+  });
+  const short = harness([item("a")]);
+  await short.run(async (pane) => { assert.doesNotMatch(pane.render(100).join("\n"), /lines \d+-\d+\//); });
+});
+
+test("the pane reports itself blocked on a permission when it opens with a parked call it can answer, else on a question", async () => {
+  const parked = [item("a", { parked: [{ taskId: 7, command: "git push" }] })];
+  const asks = harness(parked);
+  await asks.run(async () => {});
+  const unanswerable = harness(parked, { decide: undefined });
+  await unanswerable.run(async () => {});
+  const idle = harness([item("a")]);
+  await idle.run(async () => {});
+  assert.deepEqual([asks, unanswerable, idle].map((h) => h.calls.blocked), [
+    [{ kind: "permission", message: "Demo · 1 total · 1 awaiting approval" }],
+    [{ kind: "question", message: "Demo · 1 total · 1 awaiting approval" }],
+    [{ kind: "question", message: "Demo · 1 total" }],
+  ]);
 });
 

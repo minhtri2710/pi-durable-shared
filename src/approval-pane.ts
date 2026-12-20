@@ -1,9 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type KeybindingsManager, matchesKey, replaceControlCharacters, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type KeybindingsManager, matchesKey, replaceControlCharacters, SelectList, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { paneFrame } from "./pane-frame.ts";
 
 /** One selectable row of the pane: a worker or a workflow. `label` is its list line, mark included; the pane removes its control characters. */
 export type PaneRow = { id: string; active: boolean; label: string; parked: readonly { taskId: number; command: string }[] };
-type Theme = { fg(color: string, text: string): string };
+type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
 /** Rows the overlay keeps free above and below it. */
 const OVERLAY_MARGIN = 1;
 
@@ -152,16 +153,10 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
       render(width: number): string[] {
         const current = selected();
         const waiting = rows.reduce((count, row) => count + row.parked.length, 0);
-        // A closed frame, so the transcript behind the overlay never shows at its sides.
-        const inner = Math.max(1, width - 4);
-        const border = (text: string) => theme.fg("borderAccent", text);
-        const row = (text: string) => `${border("│")} ${truncateToWidth(text, inner, "…", true)} ${border("│")}`;
-        const rule = (label = "") => border(`├${label ? `─ ${label} ` : ""}${"─".repeat(Math.max(0, inner + 2 - (label ? visibleWidth(label) + 3 : 0)))}┤`);
-        const title = truncateToWidth(spec.title(view, rows, waiting), Math.max(1, inner - 1), "…");
-        const top = [`${border("╭─ ")}${theme.fg("accent", title)}${border(` ${"─".repeat(Math.max(0, inner - visibleWidth(title) - 1))}╮`)}`];
+        const frame = paneFrame(width, theme), { inner, rule } = frame, row = (text: string) => frame.row(text);
+        const top = [frame.top(spec.title(view, rows, waiting))];
         // An empty SelectList says "No matching commands", so an emptied list leaves it out.
         if (rows.length) top.push(...list.render(inner).map(row));
-        top.push(rule(spec.rule(current)));
         // The command a and d answer is always on screen, on one line, so a long command cannot push the keys off the pane.
         const next = current?.parked[0];
         const asking = next !== undefined && next.taskId === approving;
@@ -173,7 +168,7 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
           ? theme.fg("warning", spec.stop.confirm(current))
           : theme.fg("dim", [`${keys(keybindings, "tui.select.up")}/${keys(keybindings, "tui.select.down")} ${spec.noun}`, `${keys(keybindings, "tui.select.pageUp")}/${keys(keybindings, "tui.select.pageDown")} scroll`, ...spec.hints?.() ?? [], next && spec.decide ? "a/d allow/deny" : "", current?.active ? `x ${spec.stop.label}` : "", `${keys(keybindings, "tui.select.cancel")} close`].filter(Boolean).join(" · "));
         bottom.push(...wrapTextWithAnsi(hint, inner).map(row));
-        bottom.push(border(`╰${"─".repeat(inner + 2)}╯`));
+        bottom.push(frame.bottom());
         // Overlays render their component directly, outside the layout pass that clips a ScrollView, so the body is
         // windowed here, in the rows the pane's maxHeight leaves after the list and the keys.
         // As the overlay is laid out: 90% of the terminal, less its margin above and below. A short terminal may leave the body no row.
@@ -181,7 +176,8 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         // Wrapped, never cut: what y allows is every line of the command.
         const shown = asking ? next.command.split("\n").flatMap((line) => wrapTextWithAnsi(replaceControlCharacters(line), inner))
           : spec.body({ view, current, detail: current && current.id === bodyOf ? body : undefined, width: inner, theme });
-        const room = Math.max(0, Math.min(shown.length, height - top.length - bottom.length));
+        // The body's rule, under the list, is one more row.
+        const room = Math.max(0, Math.min(shown.length, height - top.length - 1 - bottom.length));
         viewport = room;
         tooSmall = asking && room === 0 && shown.length > 0;
         if (asking) {
@@ -195,7 +191,10 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         }
         const from = asking ? commandScroll : scroll;
         const middle = Array.from({ length: room }, (_, index) => row(shown[from + index] ?? ""));
-        return [...top, ...middle, ...bottom];
+        // Where the window is, once the body does not fit.
+        const position = room > 0 && room < shown.length ? `lines ${from + 1}-${from + room}/${shown.length}` : "";
+        const label = [spec.rule(current), position].filter(Boolean).join(" · ");
+        return [...top, rule(label), ...middle, ...bottom];
       },
       handleInput(data: string): void {
         const current = selected();
@@ -236,5 +235,9 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
       invalidate() { list.invalidate(); },
       dispose() { closed = true; syncDetail(); unsubscribe(); },
     };
-  }, { overlay: true, overlayOptions: { anchor: "top-right", width: "60%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN } });
+  }, {
+    overlay: true, overlayOptions: { anchor: "top-right", width: "60%", minWidth: 60, maxHeight: "90%", margin: OVERLAY_MARGIN },
+    // Fixed when the pane opens: a parked call it can answer makes it a permission prompt.
+    blocked: { kind: rows.some((row) => row.parked.length) && spec.decide ? "permission" : "question", message: spec.title(view, rows, rows.reduce((count, row) => count + row.parked.length, 0)) },
+  });
 }
