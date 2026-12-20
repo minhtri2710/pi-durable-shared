@@ -30,3 +30,17 @@ test("readDurableStore rebuilds live documents from their last base and deltas, 
   assert.equal(({} as any).polluted, undefined);
   assert.deepEqual(readDurableStore(empty, (store) => [store.documents("k"), store.entries()]), [[], undefined]);
 });
+
+test("readDurableStore throws a clear error when the store is used after it returns", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "durable-store-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "store.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE entries (id INTEGER PRIMARY KEY, record TEXT NOT NULL); INSERT INTO entries VALUES (1, 'a');");
+  db.close();
+  const store = readDurableStore(file, (s) => s);
+  assert.throws(() => store.documents("k"), /store is closed/);
+  assert.throws(() => store.entries(), /store is closed/);
+  const lazy = readDurableStore(file, (s) => s.entries()!);
+  assert.throws(() => [...lazy], /store is closed/);
+});

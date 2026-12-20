@@ -69,11 +69,14 @@ function applyDelta(root: unknown, ops: unknown): unknown {
  */
 export function readDurableStore<T>(file: string, read: (store: DurableStore) => T): T {
   const db = new DatabaseSync(file, { readOnly: true });
+  let closed = false;
+  const assertOpen = () => { if (closed) throw new Error("durable store is closed: read it inside the readDurableStore callback"); };
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=1000;");
     const hasTable = (name: string) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
     return read({
       documents(kind) {
+        assertOpen();
         if (!hasTable("documents") || !hasTable("document_revisions")) return [];
         const rows = db.prepare("SELECT id FROM documents WHERE kind = ? AND retired_at IS NULL ORDER BY id").all(kind) as { id: number }[];
         const out: Record<string, unknown>[] = [];
@@ -94,9 +97,19 @@ export function readDurableStore<T>(file: string, read: (store: DurableStore) =>
         return out;
       },
       entries() {
+        assertOpen();
         if (!hasTable("entries")) return undefined;
-        return (function* () { for (const row of db.prepare("SELECT record FROM entries ORDER BY id").iterate()) yield String(row.record); })();
+        return (function* () {
+          assertOpen();
+          for (const row of db.prepare("SELECT record FROM entries ORDER BY id").iterate()) {
+            yield String(row.record);
+            assertOpen();
+          }
+        })();
       },
     });
-  } finally { db.close(); }
+  } finally {
+    closed = true;
+    db.close();
+  }
 }
