@@ -1,6 +1,6 @@
 {
   "name": "@minhtri2710/pi-durable-shared",
-  "version": "7.0.0",
+  "version": "7.1.0",
   "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork, pi-workflow and pi-schedule extensions.",
   "type": "module",
   "license": "MIT",
@@ -45,10 +45,18 @@
     "proper-lockfile": "4.1.2"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/chord": { "optional": true },
-    "@earendil-works/gondolin": { "optional": true },
-    "@earendil-works/pi-durable": { "optional": true },
-    "@earendil-works/pi-tui": { "optional": true }
+    "@earendil-works/chord": {
+      "optional": true
+    },
+    "@earendil-works/gondolin": {
+      "optional": true
+    },
+    "@earendil-works/pi-durable": {
+      "optional": true
+    },
+    "@earendil-works/pi-tui": {
+      "optional": true
+    }
   },
   "peerDependencies": {
     "@earendil-works/gondolin": "0.14.0",
