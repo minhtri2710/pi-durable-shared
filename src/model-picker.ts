@@ -1,18 +1,21 @@
-import { fuzzyFilter, getKeybindings, Input, SelectList, type Component, type SelectListTheme } from "@earendil-works/pi-tui";
+import { fuzzyFilter, getKeybindings, Input, SelectList, type Component, type Focusable, type SelectListTheme } from "@earendil-works/pi-tui";
 
 const LIST_KEYS = ["tui.select.up", "tui.select.down", "tui.select.confirm", "tui.select.cancel", "tui.select.pageUp", "tui.select.pageDown"] as const;
 
 /**
  * A model list with a fuzzy search line; the cursor starts on `current` when it is listed. Enter picks, Escape picks nothing.
  * `theme` is Pi's `getSelectListTheme()`, passed by the extension so this package never loads a copy of pi-coding-agent of its own.
+ * Focus goes to the search line, which then marks the hardware cursor for IME candidate windows.
  */
-export class ModelPicker implements Component {
+export class ModelPicker implements Component, Focusable {
   private search = new Input();
   private list!: SelectList;
   private models: string[];
   private theme: SelectListTheme;
   private done: (picked?: string) => void;
   private current: string | undefined;
+  get focused() { return this.search.focused; }
+  set focused(value: boolean) { this.search.focused = value; }
   constructor(models: string[], theme: SelectListTheme, done: (picked?: string) => void, current?: string) { this.models = models; this.theme = theme; this.done = done; this.current = current; this.filter(); }
   private filter() {
     const items = fuzzyFilter(this.models, this.search.getValue(), (key) => key).map((key) => ({ value: key, label: key }));

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getSelectListTheme, initTheme } from "@earendil-works/pi-coding-agent";
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { ModelPicker } from "./model-picker.ts";
 
 const ENTER = "\r", ESC = "\u001b", DOWN = "\u001b[B";
@@ -42,4 +43,16 @@ test("Escape picks nothing", () => {
   const { picked, type } = open("openai/gpt-5");
   type(ESC);
   assert.deepEqual(picked, [undefined]);
+});
+
+test("focus reaches the search line, which marks the cursor only while focused, also after filtering", () => {
+  const { picker, type } = open();
+  assert.equal(picker.focused, false);
+  assert.ok(!picker.render(80).join("\n").includes(CURSOR_MARKER));
+  picker.focused = true;
+  type(..."gp");
+  assert.equal(picker.focused, true);
+  assert.ok(picker.render(80)[0]!.includes(CURSOR_MARKER));
+  picker.focused = false;
+  assert.ok(!picker.render(80).join("\n").includes(CURSOR_MARKER));
 });
