@@ -43,30 +43,35 @@ test("a workspace is the pinned checkout with its git metadata outside the tree,
 
 test("a sandboxed command edits its workspace but cannot touch git metadata, the host's files, environment or loopback, or the network unless allowed", vm, async () => {
   const f = await fixture();
-  process.env.FAKE_TOKEN = "secret";
-  const offline = new Sandbox(f.ws, { network: false });
   try {
-    const ok = await offline.run("rg --version && fd --version && git status --short && node -e 'require(\"fs\").writeFileSync(\"b.txt\", \"2\")' && echo x > $TMPDIR/t && touch -t 202001010000 $TMPDIR/t && test \"$(stat -c %Y $TMPDIR/t)\" -lt 1600000000 && git status --short");
-    assert.equal(ok.code, 0, ok.output);
-    assert.match(ok.output, /^ripgrep \d/m, "the guest has ripgrep");
-    assert.match(ok.output, /^fd \d/m, "the guest has fd");
-    assert.match(ok.output, /\?\? b\.txt/, "git in the guest sees the change");
-    assert.equal(await readFile(join(f.ws.work, "b.txt"), "utf8"), "2", "the host sees the guest's write");
-    const config = await readFile(join(f.ws.gitDir, "config"), "utf8");
-    for (const command of ["git config core.fsmonitor x", "echo x > .git/hooks/post-checkout", "mkdir -p .GIT/hooks && echo x > .GIT/hooks/pre-commit && test -e .git/hooks/pre-commit", `cat ${f.key}`, `echo x > ${f.root}/out.txt`, f.connect("127.0.0.1"), "curl -sSf --max-time 8 https://registry.npmjs.org/-/ping"]) {
-      assert.notEqual((await offline.run(command)).code, 0, command);
-    }
-    assert.equal(await readFile(join(f.ws.gitDir, "config"), "utf8"), config, "the metadata is unchanged");
-    assert.equal(existsSync(join(f.root, "out.txt")), false);
-    assert.equal((await offline.run('test -z "$FAKE_TOKEN"')).code, 0);
-    assert.equal((await offline.run('test "$PI_SANDBOX_GUEST" = 1')).code, 0, "the guest is marked; the host is not");
-    assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
-  } finally { await offline.close(); delete process.env.FAKE_TOKEN; }
-  const online = new Sandbox(f.ws, { network: true });
-  try {
-    assert.equal((await online.run("curl -sSf -o /dev/null --max-time 15 https://registry.npmjs.org/-/ping")).code, 0, "network: true reaches public HTTPS");
-    assert.notEqual((await online.run(f.connect("127.0.0.1"))).code, 0, "but never the host's loopback");
-  } finally { await online.close(); await f.done(); }
+    process.env.FAKE_TOKEN = "secret";
+    const offline = new Sandbox(f.ws, { network: false });
+    try {
+      const ok = await offline.run("rg --version && fd --version && git status --short && node -e 'require(\"fs\").writeFileSync(\"b.txt\", \"2\")' && echo x > $TMPDIR/t && touch -t 202001010000 $TMPDIR/t && test \"$(stat -c %Y $TMPDIR/t)\" -lt 1600000000 && git status --short");
+      assert.equal(ok.code, 0, ok.output);
+      assert.match(ok.output, /^ripgrep \d/m, "the guest has ripgrep");
+      assert.match(ok.output, /^fd \d/m, "the guest has fd");
+      assert.match(ok.output, /\?\? b\.txt/, "git in the guest sees the change");
+      assert.equal(await readFile(join(f.ws.work, "b.txt"), "utf8"), "2", "the host sees the guest's write");
+      const config = await readFile(join(f.ws.gitDir, "config"), "utf8");
+      for (const command of ["git config core.fsmonitor x", "echo x > .git/hooks/post-checkout", "mkdir -p .GIT/hooks && echo x > .GIT/hooks/pre-commit && test -e .git/hooks/pre-commit", `cat ${f.key}`, `echo x > ${f.root}/out.txt`, f.connect("127.0.0.1"), "curl -sSf --max-time 8 https://registry.npmjs.org/-/ping"]) {
+        assert.notEqual((await offline.run(command)).code, 0, command);
+      }
+      assert.equal(await readFile(join(f.ws.gitDir, "config"), "utf8"), config, "the metadata is unchanged");
+      assert.equal(existsSync(join(f.ws.gitDir, "hooks", "pre-commit")), false, ".GIT does not reach the metadata");
+      // On a case-sensitive host .GIT is a plain directory of the workspace, left by the attempt above.
+      await rm(join(f.ws.work, ".GIT"), { recursive: true, force: true });
+      assert.equal(existsSync(join(f.root, "out.txt")), false);
+      assert.equal((await offline.run('test -z "$FAKE_TOKEN"')).code, 0);
+      assert.equal((await offline.run('test "$PI_SANDBOX_GUEST" = 1')).code, 0, "the guest is marked; the host is not");
+      assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
+    } finally { await offline.close(); delete process.env.FAKE_TOKEN; }
+    const online = new Sandbox(f.ws, { network: true });
+    try {
+      assert.equal((await online.run("curl -sSf -o /dev/null --max-time 15 https://registry.npmjs.org/-/ping")).code, 0, "network: true reaches public HTTPS");
+      assert.notEqual((await online.run(f.connect("127.0.0.1"))).code, 0, "but never the host's loopback");
+    } finally { await online.close(); }
+  } finally { await f.done(); }
 });
 
 test("a timeout or an abort kills the command's whole process group; output streams; a closed sandbox refuses commands", vm, async () => {
