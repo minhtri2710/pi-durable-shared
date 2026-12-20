@@ -111,6 +111,7 @@ jobs:
         timeout-minutes: 20
         run: |
           [ -z "${PI_SANDBOX_GUEST:-}" ] || { echo "::error::PI_SANDBOX_GUEST is set"; exit 1; }
+          npm run lint:state
           tap="$RUNNER_TEMP/test.tap"
           node --test --test-reporter=tap src/*.test.ts | tee "$tap"
           for line in '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
@@ -144,7 +145,7 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/consumer-XXXXXX")
           cd "$dir"
           npm init -y >/dev/null
-          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/pack/$TARBALL" @earendil-works/gondolin@0.14.0
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/pack/$TARBALL" @earendil-works/gondolin@0.14.0 @earendil-works/chord@1.10.0 @earendil-works/pi-durable@1.10.0 @earendil-works/pi-tui@1.10.0
           node --input-type=module -e '
             import { readFileSync, readdirSync } from "node:fs";
             const root = new URL("./node_modules/" + process.env.PACKAGE + "/", "file://" + process.cwd() + "/");

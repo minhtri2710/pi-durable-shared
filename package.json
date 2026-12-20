@@ -1,9 +1,12 @@
 {
   "name": "@minhtri2710/pi-durable-shared",
   "version": "6.4.0",
-  "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork and pi-schedule extensions.",
+  "description": "Durable runtime, MCP, search and code mode helpers shared by the pi-orchestrator, pi-swarm, pi-teamwork, pi-workflow and pi-schedule extensions.",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "keywords": [
     "pi",
     "pi-extension",
@@ -30,8 +33,9 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "test": "node --test src/*.test.ts",
+    "test": "npm run lint:state && node --test src/*.test.ts",
     "typecheck": "tsc -p .",
+    "lint:state": "sh ./bin/lint-state.sh",
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
@@ -41,7 +45,10 @@
     "proper-lockfile": "4.1.2"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/gondolin": { "optional": true }
+    "@earendil-works/chord": { "optional": true },
+    "@earendil-works/gondolin": { "optional": true },
+    "@earendil-works/pi-durable": { "optional": true },
+    "@earendil-works/pi-tui": { "optional": true }
   },
   "peerDependencies": {
     "@earendil-works/gondolin": "0.14.0",

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHttpHooks, ensureImageSelector, loadGuestAssets, ReadonlyProvider, RealFSProvider, VM } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
+import { processState } from "./process-state.ts";
 
 const IMAGE = "alpine-base:latest";
 /** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
@@ -48,29 +49,34 @@ export async function cloneWorkspace(repo: string, commit: string, dir: string, 
 }
 
 /** The guest image with PACKAGES added, built once per image build and package list into the user's cache from the image's own package mirror. */
-let prepared: Promise<{ imagePath: string; disk: string }> | undefined;
+const imageCache = processState("pi-durable-shared.sandbox-image", () => ({
+  prepared: undefined as Promise<{ imagePath: string; disk: string }> | undefined,
+}));
 function guestImage() {
-  prepared ??= (async () => {
-    const image = await ensureImageSelector(IMAGE);
-    const dir = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-durable-shared", "gondolin");
-    const disk = join(dir, `${image.buildId ?? "image"}-${PACKAGES.join("-")}.raw`);
-    try { await access(disk); return { imagePath: image.assetDir, disk }; } catch {}
-    await mkdir(dir, { recursive: true });
-    const temp = await mkdtemp(join(dir, "prepare-"));
-    try {
-      const draft = join(temp, "root.raw");
-      await copyFile(loadGuestAssets(image.assetDir).rootfsPath, draft, constants.COPYFILE_FICLONE);
-      const vm = await VM.create({ sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" }, httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks, allowWebSockets: false, vfs: {}, sessionLabel: "pi-durable-shared image" });
+  if (!imageCache.prepared) {
+    const pending = (async () => {
+      const image = await ensureImageSelector(IMAGE);
+      const dir = join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-durable-shared", "gondolin");
+      const disk = join(dir, `${image.buildId ?? "image"}-${PACKAGES.join("-")}.raw`);
+      try { await access(disk); return { imagePath: image.assetDir, disk }; } catch {}
+      await mkdir(dir, { recursive: true });
+      const temp = await mkdtemp(join(dir, "prepare-"));
       try {
-        const result = await vm.exec(["/bin/sh", "-c", `apk add --no-cache ${PACKAGES.join(" ")} && sync`]);
-        if (result.exitCode !== 0) throw new Error(`adding ${PACKAGES.join(", ")} to the guest image failed: ${result.stderr.slice(-500)}`);
-      } finally { await vm.close(); }
-      await rename(draft, disk);
-      return { imagePath: image.assetDir, disk };
-    } finally { await rm(temp, { recursive: true, force: true }); }
-  })();
-  prepared.catch(() => { prepared = undefined; });
-  return prepared;
+        const draft = join(temp, "root.raw");
+        await copyFile(loadGuestAssets(image.assetDir).rootfsPath, draft, constants.COPYFILE_FICLONE);
+        const vm = await VM.create({ sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" }, httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks, allowWebSockets: false, vfs: {}, sessionLabel: "pi-durable-shared image" });
+        try {
+          const result = await vm.exec(["/bin/sh", "-c", `apk add --no-cache ${PACKAGES.join(" ")} && sync`]);
+          if (result.exitCode !== 0) throw new Error(`adding ${PACKAGES.join(", ")} to the guest image failed: ${result.stderr.slice(-500)}`);
+        } finally { await vm.close(); }
+        await rename(draft, disk);
+        return { imagePath: image.assetDir, disk };
+      } finally { await rm(temp, { recursive: true, force: true }); }
+    })();
+    imageCache.prepared = pending;
+    pending.catch(() => { if (imageCache.prepared === pending) imageCache.prepared = undefined; });
+  }
+  return imageCache.prepared;
 }
 
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };

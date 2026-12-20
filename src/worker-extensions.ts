@@ -11,7 +11,7 @@ export const WORKER_EXTENSION_PREFIX = "workers.ext.";
 const registered = () => processState("pi-durable-shared.worker-extensions", () => new Map<string, Extension<ToolRegistration>>());
 
 /**
- * Offers `extension` to every durable worker: swarm workers, teamwork tasks and the orchestrator executor. A runtime
+ * Offers `extension` to every durable worker: swarm workers, teamwork tasks, workflow agents and the orchestrator executor. A runtime
  * picks it up at its next `getDurableRuntime`. Registering a name again replaces the earlier extension. Returns the
  * function that unregisters it; the next `getDurableRuntime` uninstalls it. Unregistering after a replacement leaves
  * the replacement in place.
