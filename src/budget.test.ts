@@ -43,3 +43,26 @@ test("1h cache write pricing (2x input) applies when cacheWrite > 0 or api is an
   const anthropicCapped = capRequest(anthropicNoCw, context(3500), undefined, 0.27);
   assert.match((anthropicCapped as any).refused, /\$0\.2500/, "anthropic-messages applies 2x input 1h write pricing even if cacheWrite is 0");
 });
+
+test("systemPrompt is counted on turn 1 (no assistant usage yet) and not double-counted after turn 1", () => {
+  const [noCacheModel] = fauxProvider({ provider: "faux", models: [{ id: "m", cost: { input: 100, output: 100, cacheRead: 10, cacheWrite: 0 } }] }).models;
+  const systemPrompt = "s".repeat(7000); // 2000 estimated tokens
+  // Turn 1: lastUsageIndex === null -> 1000 user + 2000 system = 3000 * 1.25 = 3750 input tokens ($0.375)
+  const turn1 = capRequest(noCacheModel!, { ...context(3500), systemPrompt }, undefined, 0.39);
+  assert.match((turn1 as any).refused, /3750 input tokens/);
+
+  // Turn 2: last assistant message reports 3000 totalTokens (already includes system prompt) + 0 trailing.
+  // Should NOT add systemPrompt again: 3000 * 1.25 = 3750 tokens ($0.375), NOT (3000 + 2000) * 1.25 = 6250 ($0.625).
+  const turn2Messages = [
+    { role: "user" as const, content: "x".repeat(3500), timestamp: 1 },
+    {
+      role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }],
+      api: noCacheModel!.api, provider: noCacheModel!.provider, model: noCacheModel!.id,
+      usage: { input: 2900, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 3000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop" as const, timestamp: 2,
+    },
+  ];
+  const turn2 = capRequest(noCacheModel!, { messages: turn2Messages, systemPrompt }, undefined, 0.5);
+  assert.ok("options" in turn2, "turn 2 fits in $0.50 because systemPrompt is not double-counted");
+  assert.equal(turn2.options.maxTokens, 1250);
+});
