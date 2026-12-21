@@ -14,6 +14,7 @@ import {
   type SimpleStreamOptions,
   type Usage,
 } from "@earendil-works/pi-ai";
+import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { processState } from "./process-state.ts";
 
 /**
@@ -216,24 +217,16 @@ function addUsage(owner: object, key: string, usage: Usage) {
 }
 
 /**
- * Prompt size of a captured request: the provider-reported prompt and output of its last assistant message plus an
- * estimate (four characters a token) of what followed it, or an estimate of the whole request when it has none.
+ * Prompt size of a captured request via pi-ai's `estimateContextTokens`: the last applicable assistant message's
+ * reported usage plus estimated trailing messages, or an estimate of messages, system prompt, and tools when none exists.
  */
 function promptTokens(context: Context): number {
-  const messages = context.messages;
-  let index = messages.length - 1;
-  while (index >= 0 && messages[index]!.role !== "assistant") index--;
-  const last = index >= 0 ? messages[index] : undefined;
-  const reported = last?.role === "assistant" ? last.usage.input + last.usage.cacheRead + last.usage.cacheWrite + last.usage.output : 0;
-  const rest = reported > 0 ? messages.slice(index + 1) : [context.systemPrompt ?? "", context.tools ?? [], messages];
-  return reported + Math.ceil(textLength(rest) / 4);
-}
-
-function textLength(value: unknown): number {
-  if (typeof value === "string") return value.length;
-  if (Array.isArray(value)) return value.reduce((total: number, item) => total + textLength(item), 0);
-  if (!value || typeof value !== "object") return typeof value === "number" ? String(value).length : 0;
-  // Image bytes are billed by dimensions, not by their base64 length.
-  if ((value as { type?: unknown }).type === "image") return 0;
-  return Object.values(value).reduce((total: number, item) => total + textLength(item), 0);
+  const estimate = estimateContextTokens(context.messages);
+  if (estimate.lastUsageIndex !== null) return estimate.tokens;
+  const system = context.systemPrompt ? estimateTextTokens(context.systemPrompt) : 0;
+  let tools = 0;
+  if (context.tools?.length) {
+    try { tools = estimateTextTokens(JSON.stringify(context.tools) ?? ""); } catch {}
+  }
+  return estimate.tokens + system + tools;
 }

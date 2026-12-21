@@ -208,6 +208,18 @@ test("a new request for the same conversation replaces its run", async (t) => {
   assert.equal(second.calls.length, 1);
 });
 
+test("first-turn prompt estimation includes systemPrompt and tools, and ignores errored assistant usage", async (t) => {
+  const { sessionId, owner } = setup(t);
+  const source = fakeSource();
+  // 200k tokens worth of system prompt (~700k chars at 3.5 chars/token), with an errored assistant message whose usage must be ignored by estimateContextTokens.
+  const errored = { ...assistant(10), stopReason: "error" as const };
+  const ctx: Context = { systemPrompt: "s".repeat(700_000), messages: [{ role: "user", content: "hi", timestamp: 0 }, errored, { role: "user", content: "retry", timestamp: 1 }] };
+  armWorkerRequest(sessionId);
+  noteWorkerRequest(sessionId, { model, context: ctx, options: { sessionId }, source, owner });
+  await advance(t, DELAY);
+  assert.equal(source.calls.length, 1);
+});
+
 test("a request that was not armed is not warmed, and an arm is taken by one request", async (t) => {
   const { sessionId, owner } = setup(t);
   const source = fakeSource();
