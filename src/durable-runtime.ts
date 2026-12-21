@@ -86,6 +86,20 @@ const WarmingExtension = defineExtension({
 const WORKER_BASH_TIMEOUT_SECONDS = 600;
 const BASH_TIMEOUT_NOTE = ` With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; pass a larger timeout for a longer one, or run it with pi-background when that tool is available.`;
 
+const BASH_TIMEOUT_PARAM_DESCRIPTION = `Timeout in seconds (optional, defaults to ${WORKER_BASH_TIMEOUT_SECONDS} seconds)`;
+
+function withWorkerBashTimeoutSchema(parameters: ToolRegistration["parameters"]): ToolRegistration["parameters"] {
+  const schema = parameters as { properties?: Record<string, Record<string, unknown>> } | undefined;
+  if (!schema?.properties?.timeout) return parameters;
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      timeout: { ...schema.properties.timeout, description: BASH_TIMEOUT_PARAM_DESCRIPTION },
+    },
+  } as ToolRegistration["parameters"];
+}
+
 /** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS` (an explicit `timeout` is validated and used as given) and `read` described as `readDescription` says. */
 function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
   return {
@@ -93,6 +107,7 @@ function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegis
     tools: extension.tools?.map((tool) => tool.name === "read" ? { ...tool, description: readDescription(tool.description) } : tool.name !== "bash" ? tool : {
       ...tool,
       description: tool.description + BASH_TIMEOUT_NOTE,
+      parameters: withWorkerBashTimeoutSchema(tool.parameters),
       execute: (args: any, api: any, context: any) => tool.execute({ ...args, timeout: args.timeout ?? WORKER_BASH_TIMEOUT_SECONDS }, api, context),
     }),
   };

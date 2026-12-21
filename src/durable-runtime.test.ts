@@ -143,6 +143,8 @@ test("worker bash defaults to a 600 second timeout and an explicit one wins", as
   await bash.execute({ command: "true", timeout: 1800 }, api, {});
   assert.deepEqual(seen, [600, 1800]);
   assert.match(bash.description, /600 seconds/);
+  assert.match(bash.parameters.properties.timeout.description, /600 seconds/);
+  assert.doesNotMatch(bash.parameters.properties.timeout.description, /no default timeout/i);
 });
 
 test("worker read has a description without the opening Devin's content filter rejects, and still reads a file", async (t) => {
