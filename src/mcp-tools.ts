@@ -32,6 +32,7 @@ import { MCP_PREFIX } from "./worker-extensions.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
 const CONNECT_MS = 20_000;
+const STDERR_TAIL_CHARS = 2_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 type Exposure = (typeof EXPOSURES)[number];
@@ -264,7 +265,7 @@ function buildTransport(server: ReturnType<typeof selectedServers>[number]): { t
   };
 }
 
-async function connectOnce(server: ReturnType<typeof selectedServers>[number], protocolOverride?: typeof STATELESS_PROTOCOL_VERSION) {
+async function connectOnce(server: ReturnType<typeof selectedServers>[number], protocolOverride?: typeof STATELESS_PROTOCOL_VERSION, diag?: { stderrTail?: string }) {
   const { config } = server;
   const { transport, authProvider } = buildTransport(server);
   const client = new McpClient({
@@ -286,6 +287,10 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
     await client.close().catch(() => {});
     await transport.close().catch(() => {});
     await authProvider?.settled().catch(() => {});
+    if (diag && transport instanceof StdioTransport) {
+      const trimmed = transport.stderr.trim();
+      diag.stderrTail = trimmed.length > STDERR_TAIL_CHARS ? trimmed.slice(-STDERR_TAIL_CHARS) : trimmed || undefined;
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -294,8 +299,9 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
 
 async function connect(server: ReturnType<typeof selectedServers>[number]) {
   const { config } = server;
+  const diag: { stderrTail?: string } = {};
   try {
-    return await connectOnce(server);
+    return await connectOnce(server, undefined, diag);
   } catch (error) {
     if (
       server.kind === "stdio" &&
@@ -303,8 +309,9 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
       error instanceof McpInitializeRejectedError &&
       !(error.discoverError instanceof McpTimeoutError)
     ) {
+      diag.stderrTail = undefined;
       try {
-        return await connectOnce(server, STATELESS_PROTOCOL_VERSION);
+        return await connectOnce(server, STATELESS_PROTOCOL_VERSION, diag);
       } catch (retryError) {
         error = retryError;
       }
@@ -313,6 +320,10 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
     if (error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError) {
       const provider = server.kind === "http" ? (config.auth?.provider as string | undefined) : undefined;
       throw new Error(provider ? `needs sign-in; run: /login ${provider}` : `needs sign-in; run: pi mcp login ${server.name}`);
+    }
+    if (diag.stderrTail) {
+      const base = error instanceof Error ? error.message : String(error);
+      throw new Error(`${base}\n${diag.stderrTail}`, { cause: error });
     }
     throw error;
   }

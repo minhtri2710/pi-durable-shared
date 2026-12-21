@@ -272,6 +272,19 @@ test("a server that dies during a call fails that call at once, and the next cal
   } finally { await closeWorkerMcp(); }
 });
 
+test("a stdio server that exits with stderr includes its stderr in the connect error", async () => {
+  write("mcp.json", {
+    mcpServers: {
+      noisy: { command: process.execPath, args: ["-e", 'process.stderr.write("missing-config-token\n"); process.exit(1);'] },
+    },
+  });
+  try {
+    const view = await workerMcpReady(AGENT_DIR);
+    assert.equal(view.errors.length, 1);
+    assert.match(view.errors[0]!, /noisy: .*missing-config-token/s);
+  } finally { await closeWorkerMcp(); }
+});
+
 test("a server that cannot start is reported and leaves the others usable", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] }, broken: { command: "/nonexistent/server" }, secret: { url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer ${NO_SUCH_VARIABLE_FOR_TEST}" } } } });
   try {
