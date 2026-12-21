@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 export type Exec = { code: number; output: string; timedOut: boolean };
 const TAIL = 4000;
@@ -13,10 +14,17 @@ export function run(command: string, args: string[], options: { cwd: string; sig
     if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
     const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? process.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "", timedOut = false;
-    const take = (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-TAIL); };
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
+    const appendTail = (text: string) => { if (text) output = (output + text).slice(-TAIL); };
     const max = options.maxBytes;
-    if (max === undefined) { child.stdout.on("data", take); child.stderr.on("data", take); }
-    else child.stdout.on("data", (chunk: Buffer) => { if (output.length <= max) output += chunk.toString("utf8"); });
+    const appendHead = (text: string) => { if (text && output.length <= max!) output += text; };
+    if (max === undefined) {
+      child.stdout.on("data", (chunk: Buffer) => appendTail(outDecoder.write(chunk)));
+      child.stderr.on("data", (chunk: Buffer) => appendTail(errDecoder.write(chunk)));
+    } else {
+      child.stdout.on("data", (chunk: Buffer) => appendHead(outDecoder.write(chunk)));
+    }
     const kill = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
     const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs);
     timer.unref?.();
@@ -27,6 +35,8 @@ export function run(command: string, args: string[], options: { cwd: string; sig
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
+      if (max === undefined) { appendTail(outDecoder.end()); appendTail(errDecoder.end()); }
+      else appendHead(outDecoder.end());
       resolve({ code: code ?? (signal ? 128 + (({ SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 1), output, timedOut });
     });
   });
