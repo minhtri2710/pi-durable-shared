@@ -8,7 +8,7 @@ import { processLockState } from "@earendil-works/chord/workers/child";
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { CompactionTask, defineDoc, defineExtension, Harness, hook, ProviderDoc, type Conversation, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { closeDurableRuntime, flushDurableUsage, getDurableRuntime, hasDurableRuntime, workerCodingTools } from "./durable-runtime.ts";
+import { closeDurableRuntime, flushDurableUsage, getDurableRuntime, hasDurableRuntime, syncRuntimeModels, workerCodingTools } from "./durable-runtime.ts";
 import { configureWorkerWarming, workerWarmingStatus } from "./worker-warming.ts";
 import { modelLoad, resetModelLoad } from "./levels.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
@@ -156,6 +156,26 @@ test("worker read has a description without the opening Devin's content filter r
   await writeFile(join(dir, "a.txt"), "hello\n");
   const result = await read.execute({ path: "a.txt" }, { env: new NodeExecutionEnv({ cwd: dir }), diagnostic() {}, output() {} }, {});
   assert.equal(result.structuredOutput, "hello\n");
+});
+
+test("syncRuntimeModels falls back to getApiKeyAndHeaders when hasConfiguredAuth lags", async () => {
+  const { createModels, fauxProvider } = await import("@earendil-works/pi-ai");
+  const faux = fauxProvider({ provider: "p", models: [{ id: "m1" }, { id: "m2" }] });
+  const target = createModels();
+  const source = {
+    getAll: () => faux.models,
+    getProvider: () => ({ name: "P", baseUrl: "https://p.example", headers: { "x-p": "1" } }),
+    hasConfiguredAuth: () => false,
+    getApiKeyAndHeaders: async (model: { id: string }) => model.id === "m2" ? { ok: true, apiKey: "k-m2" } : { ok: false },
+    stream: faux.provider.stream,
+    streamSimple: faux.provider.streamSimple,
+  } as any;
+  syncRuntimeModels({ models: target }, source);
+  const provider = target.getProvider("p")!;
+  assert.equal(provider.baseUrl, "https://p.example");
+  assert.deepEqual(provider.headers, { "x-p": "1" });
+  assert.deepEqual(await provider.auth.apiKey!.check!({} as any), { type: "api_key", source: "Pi session" });
+  assert.equal((await provider.auth.apiKey!.resolve!({} as any))?.auth.apiKey, "k-m2");
 });
 
 test("the worker MCP auth resolver keeps the registry it was set with, not whatever the ctx holds after a reload", async () => {

@@ -17,6 +17,8 @@ export async function bridgeRuntime(host: Pick<typeof ModelRuntime, "create">, s
     runtime.registerNativeProvider(createProvider<Api>({
       id,
       name: original?.name ?? id,
+      baseUrl: original?.baseUrl,
+      headers: original?.headers,
       auth: {
         apiKey: {
           name: `Pi session auth (${id})`,

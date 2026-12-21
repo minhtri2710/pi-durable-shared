@@ -9,7 +9,7 @@ test("bridgeRuntime checks all provider models via hasConfiguredAuth and falls b
   const seenResolve: string[] = [];
   const source = {
     getAll: () => faux.models,
-    getProvider: () => undefined,
+    getProvider: () => ({ name: "Provider P", baseUrl: "https://api.example/v1", headers: { "x-custom": "1" } }),
     hasConfiguredAuth: (model: { id: string }) => model.id === "m2",
     getApiKeyAndHeaders: async (model: { id: string }) => {
       seenResolve.push(model.id);
@@ -21,6 +21,8 @@ test("bridgeRuntime checks all provider models via hasConfiguredAuth and falls b
   const runtime = await bridgeRuntime(ModelRuntime, source);
   const provider = runtime.getProvider("p")!;
   assert.ok(provider);
+  assert.equal(provider.baseUrl, "https://api.example/v1");
+  assert.deepEqual(provider.headers, { "x-custom": "1" });
   assert.deepEqual(await provider.auth.apiKey!.check!({} as any), { type: "api_key", source: "Pi session" });
   assert.deepEqual(seenResolve, [], "check used hasConfiguredAuth without probing m1");
   const resolved = await provider.auth.apiKey!.resolve!({} as any);

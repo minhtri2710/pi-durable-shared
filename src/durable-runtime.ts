@@ -217,16 +217,20 @@ function syncModels(target: MutableModels, source: ModelRegistry) {
       auth: {
         apiKey: {
           name: `Pi session auth (${id})`,
+          // Check all provider models via hasConfiguredAuth first, then fall back to direct resolution when the auth cache lags (matching bridgeRuntime).
           async check() {
-            return models.some((model) => source.hasConfiguredAuth(model)) ? { type: "api_key", source: "Pi session" } : undefined;
+            if (models.some((model) => source.hasConfiguredAuth(model))) return { type: "api_key", source: "Pi session" };
+            for (const model of models) if ((await source.getApiKeyAndHeaders(model)).ok) return { type: "api_key", source: "Pi session" };
+            return undefined;
           },
           async resolve() {
-            const model = models.find((candidate) => source.hasConfiguredAuth(candidate));
-            if (!model) return undefined;
-            const result = await source.getApiKeyAndHeaders(model);
-            return result.ok
-              ? { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" }
-              : undefined;
+            const preferred = models.find((candidate) => source.hasConfiguredAuth(candidate));
+            const ordered = preferred ? [preferred, ...models.filter((candidate) => candidate !== preferred)] : models;
+            for (const model of ordered) {
+              const result = await source.getApiKeyAndHeaders(model);
+              if (result.ok) return { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" };
+            }
+            return undefined;
           },
         },
       },
