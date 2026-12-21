@@ -32,6 +32,22 @@ test("search truncates on a complete line boundary with a notice instead of cutt
   assert.ok(Buffer.byteLength(bodyLines.join("\n"), "utf8") <= 50 * 1024);
 });
 
+test("a failing search names its truncation as a successful one does", async () => {
+  const grep = searchTools("/tmp").tools!.find((tool) => tool.name === "grep")! as any;
+  const line = "file.ts:1:" + "a".repeat(90) + "\n"; // 101 bytes per line
+  const api = {
+    env: {
+      exec: async (_argv: unknown, options: { onOutput?: (text: string) => void }) => {
+        for (let i = 0; i < 600; i++) options.onOutput?.(line);
+        return { ok: true, value: { exitCode: 2 } }; // rg exits 2 on an error, above the "nothing matched" 1
+      },
+    },
+  };
+  const result = await grep.execute({ pattern: "a" }, api, BACKGROUND_CONTEXT);
+  assert.equal(result.isError, true);
+  assert.equal((result.output[0].text as string).split("\n").at(-1), "(truncated; narrow the pattern or path)");
+});
+
 test("search truncates an oversized single line without splitting a surrogate pair", async () => {
   const grep = searchTools("/tmp").tools!.find((tool) => tool.name === "grep")! as any;
   // 4-byte UTF-8 astral character (surrogate pair in UTF-16): 13000 * 4 = 52000 bytes > 50KB

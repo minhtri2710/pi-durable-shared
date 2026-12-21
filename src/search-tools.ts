@@ -51,6 +51,10 @@ export function execWithTimeout(env: { exec: Exec }, argv: string[], options: { 
   return env.exec(argv, { ...rest, timeout: timeoutMs / 1000 }, context);
 }
 
+/** The line appended to truncated search output, naming what was cut so the model can narrow its pattern or path. */
+const truncationNotice = (cut: { firstLineExceedsLimit: boolean }) =>
+  cut.firstLineExceedsLimit ? "(truncated: first line exceeded 50KB; narrow the pattern or path)" : "(truncated; narrow the pattern or path)";
+
 const isRegularFile = (file: string) => {
   try { return statSync(file).isFile(); } catch { return false; }
 };
@@ -92,15 +96,12 @@ async function search(argv: string[], nothing: number, api: ToolExecutionApi, co
     if (!result.ok && !full) throw result.error;
     if (result.ok && result.value.exitCode > nothing) {
       const cut = truncateSearchOutput(output);
-      const body = (full || cut.truncated) ? `${cut.content}\n(truncated)` : (output || `exit code ${result.value.exitCode}`);
+      const body = (full || cut.truncated) ? `${cut.content}\n${truncationNotice(cut)}` : (output || `exit code ${result.value.exitCode}`);
       return { output: [{ type: "text" as const, text: body }], isError: true };
     }
   } finally { limited.cancel(); }
   const cut = truncateSearchOutput(output);
-  const notice = cut.firstLineExceedsLimit
-    ? "(truncated: first line exceeded 50KB; narrow the pattern or path)"
-    : "(truncated; narrow the pattern or path)";
-  const text = (full || cut.truncated) ? `${cut.content}\n${notice}` : output || "(no matches)";
+  const text = (full || cut.truncated) ? `${cut.content}\n${truncationNotice(cut)}` : output || "(no matches)";
   return { output: [{ type: "text" as const, text }] };
 }
 
