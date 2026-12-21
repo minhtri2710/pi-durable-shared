@@ -1,7 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-const NAMES = ["AGENTS.md", "CLAUDE.md"];
+// Mirrors Pi's loadContextFileFromDir (resource-loader.js) precedence.
+const NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 // A regular file only: O_NOFOLLOW refuses a symlink that would point a worker's instructions at any file; a device or huge file would block or fill memory.
 const MAX_BYTES = 256 * 1024;
 const read = (file: string) => {
@@ -49,11 +50,18 @@ export function projectRules(cwd: string, agentDir: string, max = 20000): string
   agentDir = resolve(agentDir);
   const dirs: string[] = [];
   for (let dir = resolve(cwd); !dirs.includes(dir); dir = dirname(dir)) dirs.unshift(dir);
-  const globalText = read(join(agentDir, NAMES[0])) || read(join(agentDir, NAMES[1]));
+  const readDir = (dir: string) => {
+    for (const name of NAMES) {
+      const text = read(join(dir, name));
+      if (text) return text;
+    }
+    return "";
+  };
+  const globalText = readDir(agentDir);
   const globalPart = globalText ? `# ${agentDir}\n${globalText}` : "";
   const localParts = dirs
     .filter((dir) => dir !== agentDir)
-    .flatMap((dir) => { const text = read(join(dir, NAMES[0])) || read(join(dir, NAMES[1])); return text ? [`# ${dir}\n${text}`] : []; });
+    .flatMap((dir) => { const text = readDir(dir); return text ? [`# ${dir}\n${text}`] : []; });
   const localText = localParts.join("\n\n");
   if (!globalPart && !localText) return "";
   if (!globalPart) return sliceTailSafe(localText, max);

@@ -1,22 +1,33 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
-export type Exec = { code: number; output: string; timedOut: boolean };
+export type Exec = { code: number; output: string; stderr?: string; timedOut: boolean };
 const TAIL = 4000;
 
 /**
  * Runs `command args` in `cwd` without a shell, as its own process group so an abort or timeout kills everything it
  * started. Resolves with the exit code (128 + signal when killed) and the last few KB of combined output, or with up to
- * `maxBytes` of stdout from its start when given (a caller that needs all of it, such as a patch, sees a longer one as over).
+ * `maxBytes` of stdout from its start when given (a caller that needs all of it, such as a patch, sees a longer one as over)
+ * while still keeping the last few KB of stderr separately in `stderr`.
  */
 export function run(command: string, args: string[], options: { cwd: string; signal?: AbortSignal; timeoutMs: number; env?: NodeJS.ProcessEnv; maxBytes?: number }): Promise<Exec> {
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
     const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? process.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "", timedOut = false;
-    const take = (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-TAIL); };
+    let output = "", stderr = "", timedOut = false;
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
+    const appendTail = (text: string) => { if (text) output = (output + text).slice(-TAIL); };
+    const appendErr = (text: string) => { if (text) stderr = (stderr + text).slice(-TAIL); };
     const max = options.maxBytes;
-    if (max === undefined) { child.stdout.on("data", take); child.stderr.on("data", take); }
-    else child.stdout.on("data", (chunk: Buffer) => { if (output.length <= max) output += chunk.toString("utf8"); });
+    const appendHead = (text: string) => { if (text && output.length <= max!) output += text; };
+    if (max === undefined) {
+      child.stdout.on("data", (chunk: Buffer) => appendTail(outDecoder.write(chunk)));
+      child.stderr.on("data", (chunk: Buffer) => { const text = errDecoder.write(chunk); appendTail(text); appendErr(text); });
+    } else {
+      child.stdout.on("data", (chunk: Buffer) => appendHead(outDecoder.write(chunk)));
+      child.stderr.on("data", (chunk: Buffer) => appendErr(errDecoder.write(chunk)));
+    }
     const kill = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
     const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs);
     timer.unref?.();
@@ -27,7 +38,16 @@ export function run(command: string, args: string[], options: { cwd: string; sig
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
-      resolve({ code: code ?? (signal ? 128 + (({ SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 1), output, timedOut });
+      if (max === undefined) {
+        appendTail(outDecoder.end());
+        const tailErr = errDecoder.end();
+        appendTail(tailErr);
+        appendErr(tailErr);
+      } else {
+        appendHead(outDecoder.end());
+        appendErr(errDecoder.end());
+      }
+      resolve({ code: code ?? (signal ? 128 + (({ SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 1), output, stderr, timedOut });
     });
   });
 }

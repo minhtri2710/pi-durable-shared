@@ -1,18 +1,18 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { closeDurableRuntime } from "./durable-runtime.ts";
-import { holdWorkerMcp, invalidateWorkerMcp, releaseWorkerMcp } from "./mcp-tools.ts";
+import { holdWorkerMcp, releaseWorkerMcp } from "./mcp-tools.ts";
 import { sessionHolder } from "./status.ts";
 import { codemodeOf, configureWorkerCodemode, holdWorkerCodemode, releaseWorkerCodemode } from "./worker-codemode.ts";
 import { configureWorkerWarming, normalizeCacheWarmingSetting } from "./worker-warming.ts";
 
 /**
  * Wires a durable host to Pi at load: worker warming and the code mode budget read `pi`'s settings when used (the last
- * host loaded wins), and a change of Pi's MCP servers makes the worker MCP connections reconcile on their next use.
+ * host loaded wins). Worker MCP reconciliation is driven by `mcp.json`/`mcp-auth.json` stat checks in `workerMcp()`,
+ * so no `mcp_servers_change` listener is registered (registering one would suppress Pi's unhandled-server diagnostic).
  */
-export function configureWorkerHost(pi: Pick<ExtensionAPI, "on" | "getSettings">) {
+export function configureWorkerHost(pi: Pick<ExtensionAPI, "getSettings">) {
   configureWorkerWarming(() => normalizeCacheWarmingSetting(pi.getSettings()?.cacheWarming));
   configureWorkerCodemode(() => codemodeOf(pi.getSettings() as Parameters<typeof codemodeOf>[0]).inlineBudget);
-  pi.on("mcp_servers_change", () => { invalidateWorkerMcp(); });
 }
 
 /** The session claims the worker MCP connections and code mode sandbox for `pkg`; held before a runtime connects, so another session letting go cannot close them. */

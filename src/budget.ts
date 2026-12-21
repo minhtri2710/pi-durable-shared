@@ -27,7 +27,10 @@ export type Capped = { options: SimpleStreamOptions; maxCostUsd: number } | { re
  */
 export function capRequest(model: Model<Api>, context: { messages: readonly Message[]; systemPrompt?: string }, options: SimpleStreamOptions | undefined, remainingUsd: number): Capped {
   const rates = worstRates(model);
-  const input = Math.ceil((estimateContextTokens(context.messages).tokens + estimateTextTokens(context.systemPrompt ?? "")) * INPUT_MARGIN);
+  const estimate = estimateContextTokens(context.messages);
+  // After the first turn, usageTokens reported by the last assistant message already includes the system prompt.
+  const systemTokens = estimate.lastUsageIndex === null ? estimateTextTokens(context.systemPrompt ?? "") : 0;
+  const input = Math.ceil((estimate.tokens + systemTokens) * INPUT_MARGIN);
   const inputUsd = input * rates.input;
   const room = rates.output > 0 ? Math.floor((remainingUsd - inputUsd) / rates.output) : Number.MAX_SAFE_INTEGER;
   if (room < MIN_OUTPUT_TOKENS) return { refused: `budget: the request (about ${input} input tokens, $${inputUsd.toFixed(4)}) leaves no room for an answer in the remaining $${Math.max(0, remainingUsd).toFixed(4)}` };

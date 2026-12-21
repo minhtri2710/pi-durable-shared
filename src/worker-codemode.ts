@@ -1,7 +1,7 @@
 import { availableParallelism } from "node:os";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
-import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { processState } from "./process-state.ts";
 import { createSemaphore, type Semaphore } from "./semaphore.ts";
 
@@ -13,11 +13,21 @@ import { createSemaphore, type Semaphore } from "./semaphore.ts";
  */
 export type WorkerCodemode = { enabled: boolean; only: boolean };
 
+const isToolModifier = (entry: string) => entry.startsWith("+") || entry.startsWith("-");
+
 /** `inlineBudget` is not part of a worker's record: it belongs to the one sandbox, so pass it to `workerCodemode` when that is created. */
 export function codemodeOf(settings: { defaultTools?: readonly string[]; codemode?: { mode?: string; inlineBudget?: number } }): WorkerCodemode & { inlineBudget?: number } {
+  // Mirrors Pi's resolveDefaultTools (settings-manager.js): plain entries form the base first, then +name/-name modifiers apply in order.
   const entries = settings.defaultTools ?? [];
-  let enabled = false;
-  for (const entry of entries) { if (entry === "codemode" || entry === "+codemode") enabled = true; else if (entry === "-codemode") enabled = false; }
+  const tools = entries.filter((entry) => !isToolModifier(entry));
+  for (const entry of entries) {
+    if (!isToolModifier(entry)) continue;
+    const name = entry.slice(1);
+    const index = tools.indexOf(name);
+    if (entry.startsWith("+") && index === -1 && name) tools.push(name);
+    else if (entry.startsWith("-") && index !== -1) tools.splice(index, 1);
+  }
+  const enabled = tools.includes(CODEMODE_TOOL_NAME);
   const budget = settings.codemode?.inlineBudget;
   return {
     enabled,
@@ -58,13 +68,22 @@ function budget() {
  */
 // shortcut: pi-codemode's `acquireWorker` is synchronous and can only throw to deny, so the wait is placed around the tool's execute instead.
 // It bounds scripts, which is what holds a worker each. Remove this wrapper and pass an async `acquireWorker` to the sandbox once pi-codemode supports one.
+function codemodeToolOf(extension: Extension<ToolRegistration>): ToolRegistration {
+  const tool = extension.tools?.find((candidate) => candidate.name === CODEMODE_TOOL_NAME);
+  if (!tool) throw new Error(`code mode extension has no ${CODEMODE_TOOL_NAME} tool`);
+  return tool;
+}
+
 export function queued(extension: Extension<ToolRegistration>, semaphore: Semaphore = slots): Extension<ToolRegistration> {
-  const [tool, ...rest] = extension.tools!;
-  const held = { ...tool, async execute(args: never, api: never, context: never) {
-    const release = await semaphore.acquire((context as { abortSignal?: AbortSignal } | undefined)?.abortSignal);
-    try { return await (tool as { execute(...call: unknown[]): Promise<unknown> }).execute(args, api, context); } finally { release(); }
-  } } as ToolRegistration;
-  return { ...extension, tools: [held, ...rest] };
+  const target = codemodeToolOf(extension);
+  const tools = extension.tools!.map((tool) => tool !== target ? tool : {
+    ...tool,
+    async execute(args: never, api: never, context: never) {
+      const release = await semaphore.acquire((context as { abortSignal?: AbortSignal } | undefined)?.abortSignal);
+      try { return await (tool as { execute(...call: unknown[]): Promise<unknown> }).execute(args, api, context); } finally { release(); }
+    },
+  } as ToolRegistration);
+  return { ...extension, tools };
 }
 
 /** The code mode extension every runtime installs, over one sandbox per process, created with the budget `configureWorkerCodemode` recorded. */
@@ -93,7 +112,7 @@ export function workerCodemode() {
 export function codemodeAgent(config: WorkerCodemode | undefined) {
   // Without code mode only an extension a host already installed needs removing; the sandbox is not created for it.
   if (!config?.enabled) { const installed = shared.current?.extension; return { tools: [] as ToolRegistration[], agent: installed ? { extensions: { remove: [installed] } } : {} }; }
-  const extension = workerCodemode(), tool = extension.tools![0];
+  const extension = workerCodemode(), tool = codemodeToolOf(extension);
   return { tools: [tool], agent: config.only ? { modelTools: [tool] } : {} };
 }
 

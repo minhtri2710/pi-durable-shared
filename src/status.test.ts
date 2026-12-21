@@ -14,7 +14,8 @@ function fakeRuntime() {
 }
 function fakeUi() {
   const calls: unknown[][] = [];
-  return { calls, ui: { setStatus: (...args: unknown[]) => calls.push(["status", ...args]), setWidget: (key: string, content: unknown) => calls.push(["widget", key, typeof content === "function" ? (content as any)().render(40) : content]) } as never };
+  const rawWidgets: unknown[] = [];
+  return { calls, rawWidgets, ui: { setStatus: (...args: unknown[]) => calls.push(["status", ...args]), setWidget: (key: string, content: unknown) => { rawWidgets.push(content); calls.push(["widget", key, typeof content === "function" ? (content as any)().render(40) : content]); } } as never };
 }
 
 test("tracking shows the status and checklist, redraws on each commit and clears when stopped", async () => {
@@ -72,4 +73,18 @@ test("text helpers remove control characters, cut a preview to one line, and nam
 
 test("formatElapsed gives seconds, minutes with seconds, then hours with minutes", () => {
   assert.deepEqual([0, 45_999, 192_000, 3_900_000, -5].map(formatElapsed), ["0s", "45s", "3m12s", "1h05m", "0s"]);
+});
+
+test("trackStatus passes a component factory in tui mode and string[] in non-tui modes such as rpc", async () => {
+  const tuiRun = fakeRuntime(), tuiUi = fakeUi(), tuiHolder: StatusHolder = {};
+  await trackStatus(tuiHolder, tuiUi.ui, tuiRun.runtime, view(), "tui");
+  assert.equal(typeof tuiUi.rawWidgets.at(-1), "function");
+  stopStatus(tuiHolder, view(), tuiUi.ui);
+
+  const rpcRun = fakeRuntime(), rpcUi = fakeUi(), rpcHolder: StatusHolder = {};
+  await trackStatus(rpcHolder, rpcUi.ui, rpcRun.runtime, view(), "rpc");
+  assert.deepEqual(rpcUi.rawWidgets.at(-1), ["line 1"]);
+  await rpcRun.push(0);
+  assert.equal(rpcUi.rawWidgets.at(-1), undefined);
+  stopStatus(rpcHolder, view(), rpcUi.ui);
 });

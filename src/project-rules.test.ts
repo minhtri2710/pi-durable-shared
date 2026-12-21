@@ -62,3 +62,26 @@ test("a long global AGENTS.md reaches the worker whole with the default max", ()
   assert.match(rules, /END_MARKER/);
   assert.match(rules, /local rule/);
 });
+
+test("precedence matches Pi: AGENTS.override.md beats AGENTS.md, and uppercase AGENTS.MD/CLAUDE.MD are read", () => {
+  const overrideDir = join(ROOT, "override-test");
+  mkdirSync(overrideDir);
+  writeFileSync(join(overrideDir, "AGENTS.md"), "base agents");
+  writeFileSync(join(overrideDir, "AGENTS.override.md"), "override agents");
+  const over = projectRules(overrideDir, AGENT_DIR);
+  assert.match(over, /override agents/);
+  assert.doesNotMatch(over, /base agents/);
+
+  const upperDir = join(ROOT, "upper-claude");
+  mkdirSync(upperDir);
+  writeFileSync(join(upperDir, "CLAUDE.MD"), "upper claude rule");
+  assert.match(projectRules(upperDir, AGENT_DIR), /upper claude rule/);
+
+  const upperAgentsDir = join(ROOT, "upper-agents");
+  mkdirSync(upperAgentsDir);
+  writeFileSync(join(upperAgentsDir, "AGENTS.MD"), "upper agents rule");
+  writeFileSync(join(upperAgentsDir, "CLAUDE.MD"), "fallback claude");
+  const upperAgents = projectRules(upperAgentsDir, AGENT_DIR);
+  assert.match(upperAgents, /upper agents rule/);
+  assert.doesNotMatch(upperAgents, /fallback claude/);
+});

@@ -86,6 +86,20 @@ const WarmingExtension = defineExtension({
 const WORKER_BASH_TIMEOUT_SECONDS = 600;
 const BASH_TIMEOUT_NOTE = ` With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; pass a larger timeout for a longer one, or run it with pi-background when that tool is available.`;
 
+const BASH_TIMEOUT_PARAM_DESCRIPTION = `Timeout in seconds (optional, defaults to ${WORKER_BASH_TIMEOUT_SECONDS} seconds)`;
+
+function withWorkerBashTimeoutSchema(parameters: ToolRegistration["parameters"]): ToolRegistration["parameters"] {
+  const schema = parameters as { properties?: Record<string, Record<string, unknown>> } | undefined;
+  if (!schema?.properties?.timeout) return parameters;
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      timeout: { ...schema.properties.timeout, description: BASH_TIMEOUT_PARAM_DESCRIPTION },
+    },
+  } as ToolRegistration["parameters"];
+}
+
 /** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS` (an explicit `timeout` is validated and used as given) and `read` described as `readDescription` says. */
 function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
   return {
@@ -93,6 +107,7 @@ function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegis
     tools: extension.tools?.map((tool) => tool.name === "read" ? { ...tool, description: readDescription(tool.description) } : tool.name !== "bash" ? tool : {
       ...tool,
       description: tool.description + BASH_TIMEOUT_NOTE,
+      parameters: withWorkerBashTimeoutSchema(tool.parameters),
       execute: (args: any, api: any, context: any) => tool.execute({ ...args, timeout: args.timeout ?? WORKER_BASH_TIMEOUT_SECONDS }, api, context),
     }),
   };
@@ -202,16 +217,20 @@ function syncModels(target: MutableModels, source: ModelRegistry) {
       auth: {
         apiKey: {
           name: `Pi session auth (${id})`,
+          // Check all provider models via hasConfiguredAuth first, then fall back to direct resolution when the auth cache lags (matching bridgeRuntime).
           async check() {
-            return models.some((model) => source.hasConfiguredAuth(model)) ? { type: "api_key", source: "Pi session" } : undefined;
+            if (models.some((model) => source.hasConfiguredAuth(model))) return { type: "api_key", source: "Pi session" };
+            for (const model of models) if ((await source.getApiKeyAndHeaders(model)).ok) return { type: "api_key", source: "Pi session" };
+            return undefined;
           },
           async resolve() {
-            const model = models.find((candidate) => source.hasConfiguredAuth(candidate));
-            if (!model) return undefined;
-            const result = await source.getApiKeyAndHeaders(model);
-            return result.ok
-              ? { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" }
-              : undefined;
+            const preferred = models.find((candidate) => source.hasConfiguredAuth(candidate));
+            const ordered = preferred ? [preferred, ...models.filter((candidate) => candidate !== preferred)] : models;
+            for (const model of ordered) {
+              const result = await source.getApiKeyAndHeaders(model);
+              if (result.ok) return { auth: { apiKey: result.apiKey, headers: result.headers, baseUrl: result.baseUrl }, env: result.env, source: "Pi session" };
+            }
+            return undefined;
           },
         },
       },

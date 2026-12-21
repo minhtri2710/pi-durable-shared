@@ -24,7 +24,7 @@ import {
   type AuthProvider,
   type McpTransport,
 } from "@earendil-works/pi-mcp";
-import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
+import { McpOAuthAuthorizationRequiredError, type McpAuthProvider } from "@earendil-works/pi-mcp/oauth";
 import { processState } from "./process-state.ts";
 import { MCP_TEMP_PREFIX, sweepTempFilesOnce } from "./retention.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
@@ -32,6 +32,7 @@ import { MCP_PREFIX } from "./worker-extensions.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
 const CONNECT_MS = 20_000;
+const STDERR_TAIL_CHARS = 2_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 type Exposure = (typeof EXPOSURES)[number];
@@ -116,7 +117,7 @@ export function labelMcpError(message: string, error: unknown = message): string
 
 /** A server that failed is connected again by a call this long after it, as is a configuration that had errors. */
 const RETRY_MS = 30_000;
-type Link = { client: McpClient; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient> };
+type Link = { client: McpClient; authProvider?: McpAuthProvider; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient> };
 type Server = ReturnType<typeof selectedServers>[number];
 /** One server of mcp.json: connecting, connected (`link` set) or failed (`error` set); `extension` is its namespace as it stands. */
 type Entry = { server: Server; status: "connecting" | "connected" | "failed"; at: number; error?: string; link?: Link; readOnly: string[]; extension: Extension<ToolRegistration>; settled: Promise<void> };
@@ -154,12 +155,14 @@ const fileStamp = (file: string): string => {
 };
 const expandHome = (value: string) => value === "~" ? homedir() : value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(2)) : value;
 // Mirrors Pi's core/resolve-config-value.js: `$NAME` / `${NAME}` from the environment, `$$` / `$!` escapes, an empty variable is unset; an unset one fails the server instead of sending an empty secret.
+// A leading `!` is a shell command in Pi's resolver; workers refuse it rather than sending the literal string (use `$!` for a literal leading `!`).
 const envValue = (name: string) => {
   const value = process.env[name] || undefined;
   if (value === undefined) throw new Error(`environment variable ${name} is not set`);
   return value;
 };
 export const expand = (text: string) => {
+  if (text.startsWith("!")) throw new Error('command config values starting with "!" are not supported in workers (use "$!" for a literal leading "!")');
   let out = "";
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "$") { out += text[i]; continue; }
@@ -235,33 +238,36 @@ function selectedServers(agentDir: string, errors: string[]) {
   return chosen;
 }
 
-function buildTransport(server: ReturnType<typeof selectedServers>[number]): McpTransport {
+function buildTransport(server: ReturnType<typeof selectedServers>[number]): { transport: McpTransport; authProvider?: McpAuthProvider } {
   const { config } = server;
   if (server.kind === "stdio") {
-    return new StdioTransport({
-      command: expandHome(config.command),
-      args: config.args?.map(expandHome),
-      cwd: config.cwd ? expandHome(config.cwd) : undefined,
-      env: expandAll(config.env),
-      inheritEnv: true,
-    });
+    return {
+      transport: new StdioTransport({
+        command: expandHome(config.command),
+        args: config.args?.map(expandHome),
+        cwd: config.cwd ? expandHome(config.cwd) : undefined,
+        env: expandAll(config.env),
+        inheritEnv: true,
+      }),
+    };
   }
   const provider = config.auth?.provider as string | undefined;
-  const authProvider: AuthProvider | undefined = usesOAuth(config)
-    ? workerAuthProvider(server.agentDir, server.name, config, expand)
-    : provider
-      ? { token: async () => await shared.authResolver?.(provider), settled: async () => {} }
-      : undefined;
-  return new StreamableHttpTransport({
-    url: config.url,
-    headers: expandAll(config.headers),
-    ...(authProvider ? { authProvider } : {}),
-  });
+  const oauthProvider = usesOAuth(config) ? workerAuthProvider(server.agentDir, server.name, config, expand) : undefined;
+  const authProvider: AuthProvider | undefined = oauthProvider
+    ?? (provider ? { token: async () => await shared.authResolver?.(provider) } : undefined);
+  return {
+    transport: new StreamableHttpTransport({
+      url: config.url,
+      headers: expandAll(config.headers),
+      ...(authProvider ? { authProvider } : {}),
+    }),
+    authProvider: oauthProvider,
+  };
 }
 
-async function connectOnce(server: ReturnType<typeof selectedServers>[number], protocolOverride?: typeof STATELESS_PROTOCOL_VERSION) {
+async function connectOnce(server: ReturnType<typeof selectedServers>[number], protocolOverride?: typeof STATELESS_PROTOCOL_VERSION, diag?: { stderrTail?: string }) {
   const { config } = server;
-  const transport = buildTransport(server);
+  const { transport, authProvider } = buildTransport(server);
   const client = new McpClient({
     name: "pi-workers",
     version: "1.0.0",
@@ -276,10 +282,15 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
       client.connect(transport).then(() => client.serverCapabilities?.tools ? client.listTools() : []),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); timer.unref?.(); }),
     ]);
-    return { client, tools };
+    return { client, tools, authProvider };
   } catch (error) {
     await client.close().catch(() => {});
     await transport.close().catch(() => {});
+    await authProvider?.settled().catch(() => {});
+    if (diag && transport instanceof StdioTransport) {
+      const trimmed = transport.stderr.trim();
+      diag.stderrTail = trimmed.length > STDERR_TAIL_CHARS ? trimmed.slice(-STDERR_TAIL_CHARS) : trimmed || undefined;
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -288,8 +299,9 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
 
 async function connect(server: ReturnType<typeof selectedServers>[number]) {
   const { config } = server;
+  const diag: { stderrTail?: string } = {};
   try {
-    return await connectOnce(server);
+    return await connectOnce(server, undefined, diag);
   } catch (error) {
     if (
       server.kind === "stdio" &&
@@ -297,8 +309,9 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
       error instanceof McpInitializeRejectedError &&
       !(error.discoverError instanceof McpTimeoutError)
     ) {
+      diag.stderrTail = undefined;
       try {
-        return await connectOnce(server, STATELESS_PROTOCOL_VERSION);
+        return await connectOnce(server, STATELESS_PROTOCOL_VERSION, diag);
       } catch (retryError) {
         error = retryError;
       }
@@ -308,15 +321,20 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
       const provider = server.kind === "http" ? (config.auth?.provider as string | undefined) : undefined;
       throw new Error(provider ? `needs sign-in; run: /login ${provider}` : `needs sign-in; run: pi mcp login ${server.name}`);
     }
+    if (diag.stderrTail) {
+      const base = error instanceof Error ? error.message : String(error);
+      throw new Error(`${base}\n${diag.stderrTail}`, { cause: error });
+    }
     throw error;
   }
 }
 
-/** Shuts a link: a reconnect in flight is awaited first, so it sees `shutdown` and closes the client it made instead of leaving it running. */
+/** Shuts a link: a reconnect in flight is awaited first, so it sees `shutdown` and closes the client it made instead of leaving it running; any in-flight OAuth refresh is awaited so rotated tokens are saved before shutdown. */
 async function closeLink(link: Link) {
   link.shutdown = true;
   await link.reconnecting?.catch(() => {});
   await link.client.close().catch(() => {});
+  await link.authProvider?.settled().catch(() => {});
 }
 
 /** The namespace of a server whose tools have not arrived: pending while it connects; once it failed, without tools, and a script's call to it fails saying why. */
@@ -340,19 +358,19 @@ function waitingExtension(server: Server, error?: string): Extension<ToolRegistr
  * name falls under the namespace of another configured server (`b__x` of server `a` is `mcp__a__b__x`, under server
  * `a__b`) is always hashed, so it never takes the name of that server's tool `x`.
  */
-function serve(server: Server, client: McpClient, listed: Awaited<ReturnType<typeof connectOnce>>["tools"], namespaces: readonly string[]) {
+function serve(server: Server, client: McpClient, authProvider: McpAuthProvider | undefined, listed: Awaited<ReturnType<typeof connectOnce>>["tools"], namespaces: readonly string[]) {
   // A server that drops is connected again by the next call, not before: nothing runs against it while no worker asks. The call it dropped on fails, since it may have run.
-  const link: Link = { client, dead: false, shutdown: false };
+  const link: Link = { client, authProvider, dead: false, shutdown: false };
   const watch = (target: McpClient) => { target.onClose(() => { if (!link.shutdown && link.client === target) link.dead = true; }); };
   watch(client);
   const usable = async () => {
     if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
     if (!link.dead) return link.client;
     // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
-    link.reconnecting ??= link.client.close().catch(() => {}).then(() => connect(server)).then(({ client: fresh }) => {
+    link.reconnecting ??= link.client.close().catch(() => {}).then(() => link.authProvider?.settled().catch(() => {})).then(() => connect(server)).then(({ client: fresh, authProvider: freshAuth }) => {
       // Closed while connecting: the new client is closed too, not left running for no one.
-      if (link.shutdown) { void fresh.close().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
-      link.client = fresh; link.dead = false; watch(fresh); return fresh;
+      if (link.shutdown) { void fresh.close().catch(() => {}); void freshAuth?.settled().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
+      link.client = fresh; link.authProvider = freshAuth; link.dead = false; watch(fresh); return fresh;
     }).finally(() => { link.reconnecting = undefined; });
     return link.reconnecting;
   };
@@ -420,9 +438,9 @@ function start(entries: Map<string, Entry>, server: Server, namespaces: readonly
   const entry: Entry = { server, status: "connecting", at: Date.now(), readOnly: [], extension: waitingExtension(server), settled: Promise.resolve() };
   entries.set(server.name, entry);
   const current = () => shared.entries === entries && entries.get(server.name) === entry;
-  entry.settled = connect(server).then(({ client, tools }) => {
-    if (!current()) { void client.close().catch(() => {}); return; }
-    Object.assign(entry, { status: "connected", at: Date.now() }, serve(server, client, tools, namespaces));
+  entry.settled = connect(server).then(({ client, tools, authProvider }) => {
+    if (!current()) { void client.close().catch(() => {}).then(() => authProvider?.settled().catch(() => {})); return; }
+    Object.assign(entry, { status: "connected", at: Date.now() }, serve(server, client, authProvider, tools, namespaces));
     publish();
   }, (error) => {
     if (!current()) return;

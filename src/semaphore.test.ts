@@ -83,3 +83,13 @@ test("the code mode tool waits for a slot instead of throwing, runs one script p
   await blocker;
   assert.deepEqual([running, semaphore.active], [0, 0]);
 });
+
+test("queued wraps the tool named codemode even when it is not tools[0]", async () => {
+  const semaphore = createSemaphore(() => 1);
+  const other = { name: "helper", execute: async () => "helper-ok" };
+  const codemode = { name: "codemode", execute: async () => { assert.equal(semaphore.active, 1); return "codemode-ok"; } };
+  const wrapped = queued({ name: "codemode", tools: [other, codemode] } as never, semaphore);
+  assert.equal(wrapped.tools![0], other, "non-codemode tools are untouched");
+  assert.equal(await (wrapped.tools![1] as any).execute({}, {}, {}), "codemode-ok");
+  assert.equal(semaphore.active, 0);
+});

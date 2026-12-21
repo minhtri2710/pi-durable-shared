@@ -6,10 +6,10 @@ import { closeWorkerHost, configureWorkerHost, holdWorkers, releaseWorkers } fro
 const context = (sessionId: string) => ({ cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId, getSessionDir: () => "" }, modelRegistry: { getAll: () => [], getProvider: () => undefined } }) as never;
 const held = (holder: string) => ["pi-worker-mcp", "pi-worker-codemode"].map((key) => [...((globalThis as any)[Symbol.for(key)]?.holders ?? [])].includes(holder));
 
-test("configureWorkerHost listens for Pi's MCP server changes", () => {
+test("configureWorkerHost wires settings without registering mcp_servers_change", () => {
   const events: string[] = [];
   configureWorkerHost({ on: (event: string) => { events.push(event); }, getSettings: () => ({}) } as never);
-  assert.deepEqual(events, ["mcp_servers_change"]);
+  assert.deepEqual(events, [], "must not register mcp_servers_change and suppress Pi's unhandled-server diagnostic");
 });
 
 test("closeWorkerHost gives back the claims after the close settles, even when it fails, and throws the failure", async () => {

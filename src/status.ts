@@ -37,8 +37,10 @@ export type StatusView<T extends JsonObject> = StatusKeys & {
 /**
  * Shows a runtime's status in the status bar and as a checklist above the editor, redrawn on every commit of the
  * document. One watcher per runtime: asking again for the same runtime changes nothing, another runtime replaces it.
+ * `mode` defaults to `"tui"`; outside TUI (such as RPC, which drops widget component factories) the widget is passed as
+ * plain `string[]` lines.
  */
-export async function trackStatus<T extends JsonObject>(holder: StatusHolder, ui: ExtensionContext["ui"], runtime: DurableRuntime, view: StatusView<T>) {
+export async function trackStatus<T extends JsonObject>(holder: StatusHolder, ui: ExtensionContext["ui"], runtime: DurableRuntime, view: StatusView<T>, mode: ExtensionContext["mode"] = "tui") {
   if (holder.tracked?.runtime === runtime) return;
   stopStatus(holder, view, ui);
   // Claimed before the await, so concurrent opens of one runtime start one watcher.
@@ -58,8 +60,11 @@ export async function trackStatus<T extends JsonObject>(holder: StatusHolder, ui
     const { status, lines } = view.render(watch.value as T);
     const shown = lines.map((line) => replaceControlCharacters(line));
     ui.setStatus(view.status, status);
-    // One screen row per line: a wrapped line pushes the checklist off a narrow screen.
-    ui.setWidget(view.widget, shown.length ? () => ({ render: (width: number) => shown.map((line) => truncateToWidth(line, width, "…")), invalidate() {} }) : undefined, { placement: "aboveEditor" });
+    // One screen row per line in TUI (a wrapped line pushes the checklist off a narrow screen); non-TUI modes such as RPC drop factories and take string[].
+    const widget = !shown.length ? undefined : mode === "tui"
+      ? () => ({ render: (width: number) => shown.map((line) => truncateToWidth(line, width, "…")), invalidate() {} })
+      : shown;
+    ui.setWidget(view.widget, widget as never, { placement: "aboveEditor" });
   };
   const unsubscribe = view.onChange?.(render) ?? (() => {});
   own.stop = () => { own.stopped = true; unsubscribe(); void watch.stop(); };

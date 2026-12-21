@@ -4,8 +4,42 @@ import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-wo
 import { statSync } from "node:fs";
 import { join } from "node:path";
 
-const MAX_OUTPUT = 50_000;
+const MAX_OUTPUT_BYTES = 50 * 1024;
+const MAX_OUTPUT_LINES = 2000;
 const SEARCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Cuts `text` from the head on a line boundary within `maxBytes` UTF-8 bytes and `maxLines` lines (as Pi's
+ * `truncateHead` does). When the first line alone exceeds `maxBytes`, takes its UTF-8-safe prefix (never splitting a
+ * surrogate pair) so single-line matches such as minified files still return a useful preview.
+ */
+function truncateSearchOutput(text: string, maxBytes = MAX_OUTPUT_BYTES, maxLines = MAX_OUTPUT_LINES) {
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  const rawLines = text.length === 0 ? [] : text.split("\n");
+  if (text.endsWith("\n")) rawLines.pop();
+  const totalLines = rawLines.length;
+  if (totalLines <= maxLines && totalBytes <= maxBytes) return { content: text, truncated: false, firstLineExceedsLimit: false, outputLines: totalLines };
+  if (totalLines > 0 && Buffer.byteLength(rawLines[0]!, "utf8") > maxBytes) {
+    let bytes = 0, end = 0;
+    for (const ch of rawLines[0]!) {
+      const chBytes = Buffer.byteLength(ch, "utf8");
+      if (bytes + chBytes > maxBytes) break;
+      bytes += chBytes;
+      end += ch.length;
+    }
+    return { content: rawLines[0]!.slice(0, end), truncated: true, firstLineExceedsLimit: true, outputLines: end > 0 ? 1 : 0 };
+  }
+  const kept: string[] = [];
+  let bytes = 0;
+  for (let i = 0; i < totalLines && i < maxLines; i++) {
+    const line = rawLines[i]!;
+    const lineBytes = Buffer.byteLength(line, "utf8") + (i > 0 ? 1 : 0);
+    if (bytes + lineBytes > maxBytes) break;
+    kept.push(line);
+    bytes += lineBytes;
+  }
+  return { content: kept.join("\n"), truncated: true, firstLineExceedsLimit: false, outputLines: kept.length };
+}
 
 type Exec = NonNullable<ToolExecutionApi["env"]>["exec"];
 /**
@@ -40,19 +74,33 @@ function binary(agentDir: string, names: readonly string[]) {
  */
 async function search(argv: string[], nothing: number, api: ToolExecutionApi, context: Context) {
   if (!api.env) throw new Error("No execution environment");
-  let output = "";
+  let output = "", outputBytes = 0, outputLines = 0;
   // Stopped once past the limit, so a broad search does not read the rest of the tree for output nobody keeps.
   const limited = withCancel(context);
   let full = false;
   try {
-    const result = await execWithTimeout(api.env, argv, { timeoutMs: SEARCH_TIMEOUT_MS, onOutput: (text) => { if (full) return; output += text; if (output.length > MAX_OUTPUT) { full = true; limited.cancel(); } } }, limited.context);
+    const result = await execWithTimeout(api.env, argv, {
+      timeoutMs: SEARCH_TIMEOUT_MS,
+      onOutput: (text) => {
+        if (full) return;
+        output += text;
+        outputBytes += Buffer.byteLength(text, "utf8");
+        for (let idx = text.indexOf("\n"); idx !== -1; idx = text.indexOf("\n", idx + 1)) outputLines++;
+        if (outputBytes > MAX_OUTPUT_BYTES || outputLines > MAX_OUTPUT_LINES) { full = true; limited.cancel(); }
+      },
+    }, limited.context);
     if (!result.ok && !full) throw result.error;
     if (result.ok && result.value.exitCode > nothing) {
-      const body = full ? `${output.slice(0, MAX_OUTPUT)}\n(truncated)` : (output || `exit code ${result.value.exitCode}`);
+      const cut = truncateSearchOutput(output);
+      const body = (full || cut.truncated) ? `${cut.content}\n(truncated)` : (output || `exit code ${result.value.exitCode}`);
       return { output: [{ type: "text" as const, text: body }], isError: true };
     }
   } finally { limited.cancel(); }
-  const text = full ? `${output.slice(0, MAX_OUTPUT)}\n(truncated; narrow the pattern or path)` : output || "(no matches)";
+  const cut = truncateSearchOutput(output);
+  const notice = cut.firstLineExceedsLimit
+    ? "(truncated: first line exceeded 50KB; narrow the pattern or path)"
+    : "(truncated; narrow the pattern or path)";
+  const text = (full || cut.truncated) ? `${cut.content}\n${notice}` : output || "(no matches)";
   return { output: [{ type: "text" as const, text }] };
 }
 

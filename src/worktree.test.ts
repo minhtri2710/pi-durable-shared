@@ -49,3 +49,23 @@ test("a name that is not one safe path segment is refused before anything is cre
   assert.equal(tree.branch, "swarm/w-1.a_b");
   await tree.undo();
 });
+
+test("createWorktree respects an aborted AbortSignal without creating anything", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled"));
+  await assert.rejects(createWorktree(repo, "swarm", "aborted-1", "", controller.signal), /cancelled/);
+  assert.equal(existsSync(join(root, "repo.swarm-worktrees", "aborted-1")), false);
+  assert.equal(git(repo, "branch", "--list", "swarm/aborted-1"), "");
+});
+
+test("a failing git worktree add surfaces git's stderr message", async () => {
+  const first = await createWorktree(repo, "swarm", "dup-branch");
+  try {
+    await assert.rejects(
+      createWorktree(repo, "swarm", "dup-branch"),
+      /git worktree failed \(\d+\):[\s\S]*already exists/i,
+    );
+  } finally {
+    await first.undo();
+  }
+});
