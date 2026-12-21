@@ -38,12 +38,24 @@ const BUILDERS = { read: "createReadToolDefinition", grep: "createGrepToolDefini
 /** The file tools {@link confinedTool} confines; it also takes `bash`. */
 export const FILE_TOOLS: readonly string[] = Object.keys(BUILDERS);
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
+
+function resolveTimeoutMs(timeout: number | undefined): number | undefined {
+  if (timeout === undefined) return undefined;
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("Invalid timeout: must be a finite number of seconds");
+  const timeoutMs = timeout * 1000;
+  if (timeoutMs > MAX_TIMEOUT_MS) throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds`);
+  return timeoutMs;
+}
+
 /** Bash operations that run every command in `sandbox` (see sandbox.ts), with its output streamed as it comes. */
 function sandboxBash(sandbox: Sandbox): BashOperations {
   return {
     exec: async (command, _cwd, { onData, signal, timeout }) => {
+      const timeoutMs = resolveTimeoutMs(timeout);
       try {
-        const result = await sandbox.run(command, { shell: "/bin/bash", signal, timeoutMs: timeout ? timeout * 1000 : undefined, onData });
+        const result = await sandbox.run(command, { shell: "/bin/bash", signal, timeoutMs, onData });
         if (result.timedOut) throw new Error(`timeout:${timeout}`);
         return { exitCode: result.code };
       } catch (error) {
