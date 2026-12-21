@@ -386,7 +386,12 @@ test("expand follows Pi's resolver: $NAME and ${NAME} expand, $$ and $! are lite
     assert.equal(expand("a-$MCP_EXPAND_TEST-b"), "a-secret-b");
     assert.equal(expand("a-${MCP_EXPAND_TEST}b"), "a-secretb");
     assert.equal(expand("$$MCP_EXPAND_TEST $!"), "$MCP_EXPAND_TEST !");
+    assert.equal(expand("$!literal"), "!literal");
   } finally { delete process.env.MCP_EXPAND_TEST; }
+});
+
+test("expand fails closed on command values starting with !", () => {
+  assert.throws(() => expand("!op read op://vault/item"), /starting with "!" are not supported/);
 });
 
 test("expand throws for an unset variable and for an empty one", () => {

@@ -154,12 +154,14 @@ const fileStamp = (file: string): string => {
 };
 const expandHome = (value: string) => value === "~" ? homedir() : value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(2)) : value;
 // Mirrors Pi's core/resolve-config-value.js: `$NAME` / `${NAME}` from the environment, `$$` / `$!` escapes, an empty variable is unset; an unset one fails the server instead of sending an empty secret.
+// A leading `!` is a shell command in Pi's resolver; workers refuse it rather than sending the literal string (use `$!` for a literal leading `!`).
 const envValue = (name: string) => {
   const value = process.env[name] || undefined;
   if (value === undefined) throw new Error(`environment variable ${name} is not set`);
   return value;
 };
 export const expand = (text: string) => {
+  if (text.startsWith("!")) throw new Error('command config values starting with "!" are not supported in workers (use "$!" for a literal leading "!")');
   let out = "";
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "$") { out += text[i]; continue; }
