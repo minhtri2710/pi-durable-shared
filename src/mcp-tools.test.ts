@@ -107,6 +107,65 @@ test("an expired Pi sign-in is refreshed by the worker and the rotated tokens ar
   } finally { await closeWorkerMcp(); await new Promise((resolve) => server.close(resolve)); rmSync(join(AGENT_DIR, "mcp-auth.json"), { force: true }); }
 });
 
+test("closeWorkerMcp awaits an in-flight OAuth refresh so rotated tokens finish saving before shutdown", async () => {
+  const { createServer } = await import("node:http");
+  const { mcpNamespace } = await import("@earendil-works/pi-mcp");
+  let releaseRefresh!: () => void;
+  let refreshStarted!: () => void;
+  const started = new Promise<void>((resolve) => { refreshStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let requireFresh = false;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      if (request.url?.startsWith("/.well-known/oauth-authorization-server")) {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`, response_types_supported: ["code"], grant_types_supported: ["refresh_token"] }));
+        return;
+      }
+      if (request.url?.startsWith("/.well-known/")) { response.writeHead(404).end(); return; }
+      if (request.url === "/token") {
+        refreshStarted();
+        void gate.then(() => {
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: "rotated-access", token_type: "Bearer", refresh_token: "rotated-refresh", expires_in: 3600 }));
+        });
+        return;
+      }
+      const expected = requireFresh ? "Bearer rotated-access" : "Bearer initial-access";
+      if (request.headers.authorization !== expected) {
+        response.writeHead(401, { "www-authenticate": 'Bearer error="invalid_token"' }).end();
+        return;
+      }
+      const message = body ? JSON.parse(body) : undefined;
+      if (!message || message.id === undefined) { response.writeHead(202).end(); return; }
+      const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "oauth", version: "1" } }
+        : message.method === "tools/list" ? { tools: [{ name: "ping", inputSchema: { type: "object", properties: {} } }] }
+        : { content: [{ type: "text", text: "pong" }] };
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`, url = `${origin}/mcp`;
+  const key = `${mcpNamespace("settling")}|${url}`;
+  write("mcp.json", { mcpServers: { settling: { url } } });
+  write("mcp-auth.json", { [key]: { serverUrl: url, clientInformation: { client_id: "pi-client" }, tokens: { access_token: "initial-access", token_type: "Bearer", refresh_token: "initial-refresh" }, tokensExpireAt: Date.now() + 3600_000 } });
+  try {
+    const connected = await workerMcpReady(AGENT_DIR);
+    const ping = connected.tools[0] as any;
+    requireFresh = true;
+    const call = ping.execute({}, {}, {}).catch(() => {});
+    await started;
+    let closeDone = false;
+    const closing = closeWorkerMcp().then(() => { closeDone = true; });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(closeDone, false, "closeWorkerMcp waits for the in-flight OAuth refresh");
+    releaseRefresh();
+    await Promise.all([closing, call]);
+    const saved = JSON.parse(readFileSync(join(AGENT_DIR, "mcp-auth.json"), "utf-8"))[key];
+    assert.deepEqual([saved.tokens.access_token, saved.tokens.refresh_token], ["rotated-access", "rotated-refresh"]);
+  } finally { releaseRefresh?.(); await closeWorkerMcp(); await new Promise((resolve) => server.close(resolve)); rmSync(join(AGENT_DIR, "mcp-auth.json"), { force: true }); }
+});
+
 test("workers take code mode from Pi's settings: defaultTools names it, and the mode `only` leaves the model nothing else", () => {
   const cases: [Parameters<typeof codemodeOf>[0], { enabled: boolean; only: boolean }][] = [
     [{}, { enabled: false, only: false }],
