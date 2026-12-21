@@ -1,5 +1,6 @@
 import { type Api, createProvider, InMemoryCredentialStore, type Model, type Usage } from "@earendil-works/pi-ai";
 import type { createExtensionRuntime, ModelRegistry, ModelRuntime, ResourceLoader } from "@earendil-works/pi-coding-agent";
+import { parseModel } from "./model.ts";
 
 /**
  * A model runtime for isolated SDK sessions (factory runs, benchmark trials) whose providers are the session's own, so
@@ -64,12 +65,34 @@ export const emptyLoader = (createRuntime: typeof createExtensionRuntime): Resou
   reload: async () => {},
 });
 
-/** The model `provider/id` of `runtime`, or undefined. */
+/** The model `provider/id` of `runtime`, or undefined when `spec` is malformed or absent. */
 export function runtimeModel(runtime: ModelRuntime, spec: string) {
-  const slash = spec.indexOf("/");
-  return runtime.getModel(spec.slice(0, slash), spec.slice(slash + 1)) as Model<Api> | undefined;
+  const parsed = parseModel(spec);
+  return parsed ? runtime.getModel(parsed.provider, parsed.modelId) as Model<Api> | undefined : undefined;
 }
 
 export const zeroUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
-/** Every token field and cost category of `a` and `b` added. */
-export const addUsage = (a: Usage, b: Usage): Usage => ({ input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite, totalTokens: a.totalTokens + b.totalTokens, cost: { input: a.cost.input + b.cost.input, output: a.cost.output + b.cost.output, cacheRead: a.cost.cacheRead + b.cost.cacheRead, cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite, total: a.cost.total + b.cost.total } });
+/** Every token field (including optional breakdowns) and cost category of `a` and `b` added. */
+export function addUsage(a: Usage, b: Usage): Usage {
+  const sum = (x: number | undefined, y: number | undefined) => x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0);
+  const optional = (name: "cacheWrite1h" | "reasoning" | "imageOutput") => { const value = sum(a[name], b[name]); return value === undefined ? {} : { [name]: value }; };
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    totalTokens: a.totalTokens + b.totalTokens,
+    ...optional("cacheWrite1h"),
+    ...optional("reasoning"),
+    ...optional("imageOutput"),
+    cost: {
+      input: a.cost.input + b.cost.input,
+      output: a.cost.output + b.cost.output,
+      cacheRead: a.cost.cacheRead + b.cost.cacheRead,
+      cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite,
+      total: a.cost.total + b.cost.total,
+      // A sum is the billed cost only when every part of it is.
+      ...(a.cost.totalFromProvider && b.cost.totalFromProvider ? { totalFromProvider: true } : {}),
+    },
+  };
+}

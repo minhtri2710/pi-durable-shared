@@ -15,6 +15,7 @@ import {
   type Usage,
 } from "@earendil-works/pi-ai";
 import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { addUsage as sumUsage } from "./isolated-session.ts";
 import { processState } from "./process-state.ts";
 
 /**
@@ -192,28 +193,7 @@ function addUsage(owner: object, key: string, usage: Usage) {
   let pending = state.usage.get(owner);
   if (!pending) state.usage.set(owner, pending = new Map());
   const prev = pending.get(key);
-  if (!prev) { pending.set(key, structuredClone(usage)); return; }
-  const sum = (a: number | undefined, b: number | undefined) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
-  const optional = (name: "cacheWrite1h" | "reasoning" | "imageOutput") => { const value = sum(prev[name], usage[name]); return value === undefined ? {} : { [name]: value }; };
-  pending.set(key, {
-    input: prev.input + usage.input,
-    output: prev.output + usage.output,
-    cacheRead: prev.cacheRead + usage.cacheRead,
-    cacheWrite: prev.cacheWrite + usage.cacheWrite,
-    totalTokens: prev.totalTokens + usage.totalTokens,
-    ...optional("cacheWrite1h"),
-    ...optional("reasoning"),
-    ...optional("imageOutput"),
-    cost: {
-      input: prev.cost.input + usage.cost.input,
-      output: prev.cost.output + usage.cost.output,
-      cacheRead: prev.cost.cacheRead + usage.cost.cacheRead,
-      cacheWrite: prev.cost.cacheWrite + usage.cost.cacheWrite,
-      total: prev.cost.total + usage.cost.total,
-      // A sum is the billed cost only when every part of it is.
-      ...(prev.cost.totalFromProvider && usage.cost.totalFromProvider ? { totalFromProvider: true } : {}),
-    },
-  });
+  pending.set(key, prev ? sumUsage(prev, usage) : structuredClone(usage));
 }
 
 /**
