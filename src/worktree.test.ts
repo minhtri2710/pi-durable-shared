@@ -57,3 +57,15 @@ test("createWorktree respects an aborted AbortSignal without creating anything",
   assert.equal(existsSync(join(root, "repo.swarm-worktrees", "aborted-1")), false);
   assert.equal(git(repo, "branch", "--list", "swarm/aborted-1"), "");
 });
+
+test("a failing git worktree add surfaces git's stderr message", async () => {
+  const first = await createWorktree(repo, "swarm", "dup-branch");
+  try {
+    await assert.rejects(
+      createWorktree(repo, "swarm", "dup-branch"),
+      /git worktree failed \(\d+\):[\s\S]*already exists/i,
+    );
+  } finally {
+    await first.undo();
+  }
+});

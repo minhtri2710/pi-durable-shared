@@ -19,3 +19,12 @@ test("run decodes multi-byte UTF-8 characters split across stdout chunks without
   assert.equal(headMode.code, 0, headMode.output);
   assert.equal(headMode.output, expected);
 });
+
+test("run with maxBytes keeps stdout clean and captures a bounded stderr tail separately", async () => {
+  const script = 'process.stdout.write("stdout-only\\n"); process.stderr.write("x".repeat(5000) + "ERR_TAIL"); process.exit(2);';
+  const result = await run(process.execPath, ["-e", script], { cwd: process.cwd(), timeoutMs: 5_000, maxBytes: 1024 });
+  assert.equal(result.code, 2, result.stderr);
+  assert.equal(result.output, "stdout-only\n");
+  assert.equal(result.stderr?.length, 4000);
+  assert.match(result.stderr!, /ERR_TAIL$/);
+});
