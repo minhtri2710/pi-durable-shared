@@ -174,7 +174,10 @@ test("workers take code mode from Pi's settings: defaultTools names it, and the 
     [{ defaultTools: ["+codemode"], codemode: { mode: "on" } }, { enabled: true, only: false }],
     [{ defaultTools: ["+codemode"], codemode: { mode: "only" } }, { enabled: true, only: true }],
     [{ defaultTools: ["+codemode", "-codemode"], codemode: { mode: "only" } }, { enabled: false, only: false }],
-    [{ defaultTools: ["-codemode", "codemode"], codemode: { mode: "only" } }, { enabled: true, only: true }],
+    [{ defaultTools: ["-codemode", "codemode"], codemode: { mode: "only" } }, { enabled: false, only: false }],
+    [{ defaultTools: ["codemode", "-codemode"], codemode: { mode: "only" } }, { enabled: false, only: false }],
+    [{ defaultTools: ["codemode", "-codemode", "+codemode"], codemode: { mode: "only" } }, { enabled: true, only: true }],
+    [{ defaultTools: ["read", "codemode"], codemode: { mode: "only" } }, { enabled: true, only: true }],
     [{ codemode: { mode: "only" } }, { enabled: false, only: false }],
   ];
   for (const [settings, expected] of cases) assert.deepEqual(codemodeOf(settings), expected, JSON.stringify(settings));

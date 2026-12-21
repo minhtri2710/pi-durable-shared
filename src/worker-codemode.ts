@@ -13,11 +13,21 @@ import { createSemaphore, type Semaphore } from "./semaphore.ts";
  */
 export type WorkerCodemode = { enabled: boolean; only: boolean };
 
+const isToolModifier = (entry: string) => entry.startsWith("+") || entry.startsWith("-");
+
 /** `inlineBudget` is not part of a worker's record: it belongs to the one sandbox, so pass it to `workerCodemode` when that is created. */
 export function codemodeOf(settings: { defaultTools?: readonly string[]; codemode?: { mode?: string; inlineBudget?: number } }): WorkerCodemode & { inlineBudget?: number } {
+  // Mirrors Pi's resolveDefaultTools (settings-manager.js): plain entries form the base first, then +name/-name modifiers apply in order.
   const entries = settings.defaultTools ?? [];
-  let enabled = false;
-  for (const entry of entries) { if (entry === "codemode" || entry === "+codemode") enabled = true; else if (entry === "-codemode") enabled = false; }
+  const tools = entries.filter((entry) => !isToolModifier(entry));
+  for (const entry of entries) {
+    if (!isToolModifier(entry)) continue;
+    const name = entry.slice(1);
+    const index = tools.indexOf(name);
+    if (entry.startsWith("+") && index === -1 && name) tools.push(name);
+    else if (entry.startsWith("-") && index !== -1) tools.splice(index, 1);
+  }
+  const enabled = tools.includes(CODEMODE_TOOL_NAME);
   const budget = settings.codemode?.inlineBudget;
   return {
     enabled,
