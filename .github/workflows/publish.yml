@@ -199,10 +199,14 @@ jobs:
           [ "$status" = 404 ] || fail "$PACKAGE@$version is published or the registry answered $status"
           npm publish "$file" --access public --ignore-scripts
           integrity="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            published=$(npm view "$PACKAGE@$version" dist.integrity 2>/dev/null || true)
+          # The registry can take minutes to serve a new version: wait up to 10 min for it to appear, but a served integrity that differs fails at once.
+          url="https://registry.npmjs.org/@minhtri2710%2fpi-durable-shared/$version"
+          published=""
+          for _ in $(seq 40); do
+            published=$(curl -sS --fail --max-time 5 "$url" 2>/dev/null | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dist?.integrity ?? ""' 2>/dev/null || true)
             [ -n "$published" ] && break
             sleep 15
           done
+          [ -n "$published" ] || fail "registry did not serve $PACKAGE@$version within 10 minutes"
           [ "$published" = "$integrity" ] || fail "registry integrity '$published' is not $integrity"
           echo "published $PACKAGE@$version ($integrity)"
