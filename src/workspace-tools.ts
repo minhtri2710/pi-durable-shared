@@ -1,17 +1,20 @@
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { BashOperations, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Sandbox } from "./sandbox.ts";
+import { readPaths, writtenPath } from "./tool-paths.ts";
 
 /**
- * The absolute path `path` names inside `root`, refused when it leaves it: through .., an absolute or home path, or a
- * symlink of any existing part; or when it is in the repository's .git, where a hook would run code later.
+ * The real absolute path of the file a tool given `path` in `root` opens, refused when it is outside `root` (through ..,
+ * an absolute or home path, or a symlink of any existing part) or in the repository's .git, where a hook would run code
+ * later. `use` says how the tool finds it: `write` takes the path as written, which need not exist; `lookup` takes the
+ * first of its {@link readPaths} that exists, and is refused when none does: Pi would try other spellings of the path
+ * returned here, unchecked. An existing path it opens as given. A file:// URL that names no local path throws.
  */
-export async function confined(root: string, path: string) {
+export async function confined(root: string, path: string, use: "write" | "lookup" = "write") {
   const base = await realpath(root);
-  const plain = path.startsWith("@") ? path.slice(1) : path;
-  if (plain.startsWith("~")) throw new Error(`${path} is outside the workspace`);
-  const target = resolve(base, plain);
+  const found = use === "lookup" ? await firstExisting(readPaths(path, base)) : undefined;
+  const target = found ?? writtenPath(path, base);
   let existing = target, rest = "";
   for (;;) {
     try { await lstat(existing); break; }
@@ -21,7 +24,17 @@ export async function confined(root: string, path: string) {
   const inside = relative(base, real);
   if (inside.startsWith("..") || isAbsolute(inside)) throw new Error(`${path} is outside the workspace`);
   if (inside === ".git" || inside.startsWith(`.git${sep}`)) throw new Error(`${path} is in .git, which the agent may not touch`);
+  if (use === "lookup" && found === undefined) throw new Error(`${path} does not exist`);
   return real;
+}
+
+/** The first of `paths` that names an entry, a dangling link included; like Pi, only ENOENT moves on to the next. */
+async function firstExisting(paths: string[]) {
+  for (const path of paths) {
+    try { await lstat(path); return path; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  return undefined;
 }
 
 /** Pi's tool builders {@link confinedTool} uses, passed by the extension so this package never loads a copy of pi-coding-agent of its own. */
@@ -80,7 +93,7 @@ export function confinedTool(builders: PiToolBuilders, name: string, sandbox: Sa
     ...tool,
     async execute(id, params: Record<string, unknown>, signal, onUpdate, ctx) {
       // Every file tool takes `path`; the search tools default to the workspace when it is missing.
-      const checked = { ...params, path: await confined(root, typeof params.path === "string" ? params.path : ".") };
+      const checked = { ...params, path: await confined(root, typeof params.path === "string" ? params.path : ".", name === "write" ? "write" : "lookup") };
       return await tool.execute(id, checked, signal, onUpdate, ctx);
     },
   };
