@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import type { VM, VMOptions } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
 import { processState } from "./process-state.ts";
@@ -14,8 +14,10 @@ const IMAGE = "alpine-base:latest";
 /** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
 const PACKAGES = ["git", "ripgrep", "fd"];
 const TAIL = 4000;
-/** The longest line a program `Sandbox.start` runs may write. */
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
+const WRITE_BYTES = 256 * 1024;
+/** Files of a mounted directory that may hold credentials: the guest does not see them. */
+const PRIVATE = /(^|\/)(\.git|\.npmrc|\.env(\.[^/]*)?)(\/|$)/;
 const GUEST_WORK = "/workspace";
 /**
  * In every guest command's environment and never on the host, so a test can tell it runs inside the sandbox, where no
@@ -85,9 +87,26 @@ function guestImage() {
   return imageCache.prepared;
 }
 
-/** `mounts` are more host directories the guest sees, by guest path, read-only. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
+/**
+ * The lines of `stream`, ended by LF alone (readline also splits at U+2028, which JSON leaves as it is), read only as
+ * fast as they are taken. A line of more than `maxBytes` throws, so one that never ends cannot fill the memory.
+ */
+export async function* readLines(stream: AsyncIterable<Buffer | string>, maxBytes = MAX_LINE_BYTES): AsyncGenerator<string> {
+  let parts: Buffer[] = [], size = 0;
+  const add = (part: Buffer) => { size += part.length; if (size > maxBytes) throw new Error(`a line is longer than ${maxBytes} bytes`); parts.push(part); };
+  const take = () => { const line = Buffer.concat(parts).toString("utf8"); parts = []; size = 0; return line; };
+  for await (const data of stream) {
+    const chunk = typeof data === "string" ? Buffer.from(data) : data;
+    let from = 0;
+    for (let at = chunk.indexOf(10); at >= 0; at = chunk.indexOf(10, from)) { add(chunk.subarray(from, at)); from = at + 1; yield take(); }
+    if (from < chunk.length) add(chunk.subarray(from));
+  }
+  if (size) yield take();
+}
+
+/** `mounts` are more host directories the guest sees, by guest path, read-only and without their `.git`, `.npmrc` and `.env` files. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
 export type SandboxOptions = { network: boolean; mounts?: Record<string, string>; machine?: { memory?: string; cpus?: number; disk?: string } };
-/** A program `Sandbox.start` runs: `write` feeds its stdin, `lines` is its stdout, and `ended` its exit code with the end of its stderr. */
+/** A program `Sandbox.start` runs: `write` feeds its stdin and fails once it has ended, `lines` is its stdout (see {@link readLines}), and `ended` its exit code with the end of its stderr. */
 export type GuestProcess = { write: (text: string) => Promise<void>; lines: AsyncIterable<string>; ended: Promise<{ code: number; stderr: string }> };
 
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };
@@ -163,13 +182,13 @@ export class Sandbox {
   #boot() {
     return this.#vm ??= (async () => {
       const { imagePath, disk } = await guestImage();
-      const { createHttpHooks, ReadonlyProvider, RealFSProvider, VM } = await gondolin();
+      const { createHttpHooks, ReadonlyProvider, RealFSProvider, ShadowProvider, VM } = await gondolin();
       this.#temp = await mkdtemp(join(tmpdir(), "pi-sandbox-"));
       const root = join(this.#temp, "root.raw");
       await copyFile(disk, root, constants.COPYFILE_FICLONE);
       const { memory, cpus, disk: size } = this.options.machine ?? {};
       const machine: VMOptions = { ...(memory ? { memory } : {}), ...(cpus ? { cpus } : {}), ...(size ? { rootfs: { size } } : {}) };
-      const extra = Object.fromEntries(Object.entries(this.options.mounts ?? {}).map(([path, dir]) => [path, new ReadonlyProvider(new RealFSProvider(dir))]));
+      const extra = Object.fromEntries(Object.entries(this.options.mounts ?? {}).map(([path, dir]) => [path, new ReadonlyProvider(new ShadowProvider(new RealFSProvider(dir), { shouldShadow: ({ path: file }) => PRIVATE.test(file), denySymlinkBypass: false }))]));
       return await VM.create({
         ...machine,
         sandbox: { vmm: "krun", imagePath, rootDiskPath: root, rootDiskFormat: "raw", rootDiskDeleteOnClose: true },
@@ -224,14 +243,28 @@ export class Sandbox {
   /** Starts `argv` in /workspace beside the commands of `run`, for a program the caller talks to line by line; it ends by itself or with `close`. */
   async start(argv: string[], env: Record<string, string> = {}): Promise<GuestProcess> {
     const proc = (await this.#boot()).exec(argv, { cwd: GUEST_WORK, env, stdin: true, stdout: "pipe", stderr: "pipe" });
-    let stderr = "";
-    proc.stderr!.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-TAIL); });
-    // The caller reads whole lines, so a program that never ends one would fill the host's memory.
-    let open = 0;
-    proc.stdout!.on("data", (chunk: Buffer) => { const last = chunk.lastIndexOf(10); open = last < 0 ? open + chunk.length : chunk.length - last - 1; if (open > MAX_LINE_BYTES) proc.kill("SIGKILL"); });
-    const ended = proc.result.then((result) => ({ code: result.exitCode, stderr }));
+    const decoder = new StringDecoder("utf8");
+    let stderr = "", over = false, writes: Promise<unknown> = Promise.resolve();
+    proc.stderr!.on("data", (chunk: Buffer) => { stderr = (stderr + decoder.write(chunk)).slice(-TAIL); });
+    const ended = proc.result.finally(() => { over = true; }).then((result) => ({ code: result.exitCode, stderr }));
     ended.catch(() => undefined);
-    return { write: async (text) => { if (!proc.write(text)) await proc.drain(); }, lines: createInterface({ input: proc.stdout!, crlfDelay: Infinity }), ended };
+    // One write at a time: a long text goes in pieces, which another's must not come between.
+    const write = (text: string) => {
+      const written = writes.then(async () => {
+        const data = Buffer.from(text);
+        for (let at = 0; at < data.length; at += WRITE_BYTES) {
+          if (!over) { proc.write(data.subarray(at, at + WRITE_BYTES)); await proc.drain(); }
+          if (over) throw new Error("the program has ended");
+        }
+      });
+      writes = written.catch(() => undefined);
+      return written;
+    };
+    const lines = async function* () {
+      try { yield* readLines(proc.stdout!); }
+      catch (error) { proc.kill("SIGKILL"); throw error; }
+    };
+    return { write, lines: lines(), ended };
   }
 
   /** Stops the VM and removes its disk; later commands are refused. */

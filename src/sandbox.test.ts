@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cloneWorkspace, Sandbox, sandboxProblem, stopWithLimit, workspaceGit } from "./sandbox.ts";
+import { cloneWorkspace, readLines, Sandbox, sandboxProblem, stopWithLimit, workspaceGit } from "./sandbox.ts";
 
 /** These tests boot a microVM, which cannot nest: inside the sandbox's own guest (marked by the variable only it sets) they skip. */
 const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
@@ -95,6 +95,14 @@ test("a timeout or an abort kills the command's whole process group; output stre
   } finally { await sandbox.close(); await f.done(); }
 });
 
+test("lines end at LF alone, whatever the chunks, and one that is too long throws", async () => {
+  const chunks = (...parts: (string | Buffer)[]) => (async function* () { for (const part of parts) yield Buffer.from(part); })();
+  const read = async (stream: AsyncIterable<Buffer>, max?: number) => { const all: string[] = []; for await (const line of readLines(stream, max)) all.push(line); return all; };
+  const euro = Buffer.from("€");
+  assert.deepEqual(await read(chunks("a\u2028b\u2029\n\nc", euro.subarray(0, 1), euro.subarray(1), "\nend")), ["a\u2028b\u2029", "", "c€", "end"]);
+  await assert.rejects(read(chunks("1234", "5\n"), 4), /longer than 4 bytes/);
+});
+
 test("a started program is talked to line by line on a machine of the given size, and sees a mounted directory it cannot write", vm, async () => {
   const f = await fixture();
   const sandbox = new Sandbox(f.ws, { network: false, mounts: { "/extra/one": f.repo }, machine: { memory: "2G", cpus: 3, disk: "3G" } });
@@ -109,8 +117,17 @@ test("a started program is talked to line by line on a machine of the given size
     assert.ok(Number(memory) > 1500 && Number(disk) > 2000, beside.output);
     assert.notEqual((await sandbox.run("echo x > /extra/one/a.txt")).code, 0);
     assert.equal(await readFile(join(f.repo, "a.txt"), "utf8"), "one\n");
-    const failed = await sandbox.start(["node", "-e", 'console.error("why"); process.exit(4)']);
+    assert.equal((await sandbox.run("ls -A /extra/one; cat /extra/one/.git/HEAD /extra/one/.env")).output.includes("ref:"), false, "a mount's credentials are hidden");
+    const long = "x".repeat(3_000_000);
+    await Promise.all([guest.write(long + "\n"), guest.write("short\n")]);
+    assert.equal((await lines.next()).value, long.toUpperCase());
+    assert.equal((await lines.next()).value, "SHORT", "texts written together do not mix");
+    const failed = await sandbox.start(["node", "-e", 'console.log("early"); console.error("why"); process.exit(4)']);
     assert.deepEqual(await failed.ended, { code: 4, stderr: "why\n" });
+    await assert.rejects(failed.write("late\n"), /has ended/);
+    const early: string[] = [];
+    for await (const line of failed.lines) early.push(line);
+    assert.deepEqual(early, ["early"], "output written before anyone read is kept");
   } finally { await sandbox.close(); await f.done(); }
 });
 

@@ -89,7 +89,7 @@ Two programs that update one file at the same moment do not wait for each other:
 4. `start(argv, env)` runs a program you talk to line by line, beside the commands.
 5. `close()` ends the machine. Do this before other tools read the files.
 
-- Commands see the copy at `/workspace`, its git data read-only, and a scratch folder. They see nothing else of your computer, including its environment variables, except the folders you name in `mounts` (read-only).
+- Commands see the copy at `/workspace`, its git data read-only, and a scratch folder. They see nothing else of your computer, including its environment variables, except the folders you name in `mounts` (read-only, without their `.git`, `.npmrc` and `.env` files).
 - `machine` sets `memory`, `cpus` and `disk` where the defaults are too small.
 - With `network: true` they reach public web addresses only; with `false`, nothing.
 - They run as root inside the machine, so tests that expect a permission error do not get one.
