@@ -39,6 +39,7 @@
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-codemode": "1.11.0",
     "@earendil-works/pi-mcp": "1.11.0",
     "@earendil-works/pi-telemetry": "1.11.0",
@@ -61,7 +62,6 @@
   "peerDependencies": {
     "@earendil-works/gondolin": "0.15.0",
     "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": ">=1.11.0",
     "@earendil-works/pi-coding-agent": ">=1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
     "@earendil-works/pi-tui": ">=1.11.0",
@@ -70,7 +70,6 @@
   "devDependencies": {
     "@earendil-works/gondolin": "0.15.0",
     "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
     "@earendil-works/pi-tui": "1.11.0",
