@@ -287,10 +287,28 @@ test("fallbackModel options.skip excludes matching entries without skipping othe
   try {
     const skipped: string[] = [];
     const picked = fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [], {
-      skip: (entry) => { skipped.push(entry.model); return entry.thinking === "low"; },
+      skip: (entry) => { skipped.push(entry.model); return entry.thinking === "low" ? "too low" : undefined; },
     });
     assert.equal(picked?.spec, "p/c");
     assert.deepEqual(skipped, ["p/b", "p/c"]);
-    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [], { skip: () => true }), undefined);
+    assert.equal(fallbackModel(levels, reg, { provider: "p", modelId: "a" }, [], { skip: () => "no" }), undefined);
+  } finally { resetDemotedModels(); resetModelLoad(); }
+});
+
+test("fallbackModel options.anyLevel goes on to the other levels only when its own have none left, harder ones first, and onSkip names what it passed over", () => {
+  const reg = registry(["p/e", "p/m", "p/m2", "p/h", "p/locked"], ["p/e", "p/m", "p/m2", "p/h"]);
+  const levels = { easy: [{ model: "p/e" }], medium: [{ model: "p/m" }, { model: "p/m2" }], hard: [{ model: "p/gone" }, { model: "p/locked" }, { model: "p/h" }] };
+  const next = (modelId: string, attempted: string[], options?: Parameters<typeof fallbackModel>[4]) => { resetDemotedModels(); resetModelLoad(); return fallbackModel(levels, reg, { provider: "p", modelId }, attempted, options)?.spec; };
+  try {
+    assert.equal(next("m", [], { anyLevel: true }), "p/m2", "its own level first");
+    assert.equal(next("m", ["p/m2"]), undefined, "without anyLevel it stays in its levels");
+    const skipped: string[][] = [], onSkip = (...skip: string[]) => { skipped.push(skip); };
+    assert.equal(next("m", ["p/m2"], { anyLevel: true, onSkip }), "p/h");
+    assert.deepEqual(skipped, [["p/gone", "unknown model"], ["p/locked", "no credentials"]]);
+    assert.equal(next("m", ["p/m2", "p/h"], { anyLevel: true }), "p/e");
+    assert.equal(next("e", [], { anyLevel: true }), "p/m", "the nearest harder level");
+    assert.equal(next("h", [], { anyLevel: true }), "p/m", "the nearest easier level");
+    assert.equal(next("m", [], { anyLevel: true, skip: (entry) => entry.model === "p/e" ? undefined : "no" }), "p/e");
+    assert.equal(next("unlisted", [], { anyLevel: true }), undefined);
   } finally { resetDemotedModels(); resetModelLoad(); }
 });

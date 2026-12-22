@@ -114,7 +114,7 @@ Only `~`, `~/` and `file://` are expanded; a leading `@` is an ordinary characte
 - `readLevels()` returns the lists, empty without pi-utils.
 - `resolveLevel(registry, level)` picks the least busy usable model of a level. A model at its `max` number of conversations comes after the others.
 - `isTransientModelError` tells a temporary failure, such as a rate limit, from a lasting one, such as a wrong key.
-- `fallbackModel` picks the next model after a failure and puts the failed one last for 30 minutes.
+- `fallbackModel` picks the next model of the same levels after a failure and puts the failed one last for 30 minutes. With `anyLevel` it goes on to the other levels, harder ones first, when those have none left. `skip` refuses a model with a reason, and `onSkip` reports each model passed over.
 - `reportModelFallback` and `onModelFallback` announce a switch and listen for one.
 - `MODEL_THINKING_LEVELS` lists the thinking levels, from `off` to `max`.
 

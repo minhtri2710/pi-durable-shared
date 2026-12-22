@@ -180,17 +180,23 @@ export function isTransientModelError(reason: string, detail?: JsonValue) {
 /**
  * The next model to run on after `current` failed: demotes `current` to the end of its levels for later picks, then
  * returns the least busy usable model (known, with auth, preferring non-demoted ones) of the levels that list `current`,
- * skipping `current`, `attempted`, and any entry rejected by `options.skip`; undefined when `current` is in no level or none is left.
+ * skipping `current`, `attempted`, and any entry `skip` gives a reason against; undefined when `current` is in no level or
+ * none is left. With `anyLevel`, the other levels follow once those have none: harder ones first, then easier, the nearest
+ * first. `onSkip` hears of each model passed over, except those tried, and why.
  */
-export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[], options?: { skip?: (entry: LevelEntry) => boolean }): ResolvedLevel | undefined {
+export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[], options?: { anyLevel?: boolean; skip?: (entry: LevelEntry) => string | undefined; onSkip?: (model: string, reason: string) => void }): ResolvedLevel | undefined {
   const spec = `${current.provider}/${current.modelId}`;
-  const candidates = TASK_LEVELS.flatMap((level) => levels[level]?.some((item) => item.model === spec) ? levels[level]! : []);
-  if (!candidates.length) return undefined;
+  const own = TASK_LEVELS.filter((level) => levels[level]?.some((item) => item.model === spec));
+  if (!own.length) return undefined;
   demoteModel(spec);
-  for (const entry of orderedEntries(candidates)) {
-    if (entry.model === spec || attempted.includes(entry.model) || options?.skip?.(entry)) continue;
-    const usable = usableEntry(registry, entry);
+  const hardest = TASK_LEVELS.indexOf(own.at(-1)!);
+  const others = options?.anyLevel ? [...TASK_LEVELS.slice(hardest + 1), ...TASK_LEVELS.slice(0, hardest).reverse()].filter((level) => !own.includes(level)) : [];
+  for (const entry of [own, ...others.map((level) => [level])].flatMap((group) => orderedEntries(group.flatMap((level) => levels[level] ?? [])))) {
+    if (entry.model === spec || attempted.includes(entry.model)) continue;
+    const refused = options?.skip?.(entry), usable = refused ? undefined : usableEntry(registry, entry);
     if (usable) return picked(usable);
+    const parsed = parseModel(entry.model);
+    options?.onSkip?.(entry.model, refused ?? (parsed && registry.find(parsed.provider, parsed.modelId) ? "no credentials" : "unknown model"));
   }
   return undefined;
 }
