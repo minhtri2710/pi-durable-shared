@@ -2,7 +2,8 @@ import { constants } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { VM } from "@earendil-works/gondolin";
+import { createInterface } from "node:readline";
+import type { VM, VMOptions } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
 import { processState } from "./process-state.ts";
 
@@ -13,6 +14,8 @@ const IMAGE = "alpine-base:latest";
 /** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
 const PACKAGES = ["git", "ripgrep", "fd"];
 const TAIL = 4000;
+/** The longest line a program `Sandbox.start` runs may write. */
+const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const GUEST_WORK = "/workspace";
 /**
  * In every guest command's environment and never on the host, so a test can tell it runs inside the sandbox, where no
@@ -82,6 +85,11 @@ function guestImage() {
   return imageCache.prepared;
 }
 
+/** `mounts` are more host directories the guest sees, by guest path, read-only. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
+export type SandboxOptions = { network: boolean; mounts?: Record<string, string>; machine?: { memory?: string; cpus?: number; disk?: string } };
+/** A program `Sandbox.start` runs: `write` feeds its stdin, `lines` is its stdout, and `ended` its exit code with the end of its stderr. */
+export type GuestProcess = { write: (text: string) => Promise<void>; lines: AsyncIterable<string>; ended: Promise<{ code: number; stderr: string }> };
+
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };
 
 export const STOP_MAX_ATTEMPTS = 50;
@@ -128,8 +136,8 @@ export async function stopWithLimit(
 
 /**
  * One Gondolin microVM for a task's commands, booted on first use from a copy-on-write copy of the guest image. It sees
- * only `work` (at /workspace, writable), `gitDir` (at /workspace/.git, read-only) and `scratch` (at /scratch), none of
- * the host's environment. Its network is Gondolin's user-space stack: with `network`, public HTTP(S) only (no internal
+ * only `work` (at /workspace, writable), `gitDir` (at /workspace/.git, read-only), `scratch` (at /scratch) and
+ * `options.mounts` (read-only), none of the host's environment. Its network is Gondolin's user-space stack: with `network`, public HTTP(S) only (no internal
  * addresses, no WebSockets, no other protocols); without it, every request is refused. A process left running by one command lives on in the VM, so commands
  * that must stay offline need a sandbox of their own. Commands run one at a time; a timeout or abort kills the command's
  * process group. `close` ends the VM and every process in it: call it before host tools read `work`.
@@ -149,8 +157,8 @@ export class Sandbox {
   #queue: Promise<unknown> = Promise.resolve();
   #ids = 0;
   readonly workspace: Workspace;
-  readonly options: { network: boolean };
-  constructor(workspace: Workspace, options: { network: boolean }) { this.workspace = workspace; this.options = options; }
+  readonly options: SandboxOptions;
+  constructor(workspace: Workspace, options: SandboxOptions) { this.workspace = workspace; this.options = options; }
 
   #boot() {
     return this.#vm ??= (async () => {
@@ -159,13 +167,17 @@ export class Sandbox {
       this.#temp = await mkdtemp(join(tmpdir(), "pi-sandbox-"));
       const root = join(this.#temp, "root.raw");
       await copyFile(disk, root, constants.COPYFILE_FICLONE);
+      const { memory, cpus, disk: size } = this.options.machine ?? {};
+      const machine: VMOptions = { ...(memory ? { memory } : {}), ...(cpus ? { cpus } : {}), ...(size ? { rootfs: { size } } : {}) };
+      const extra = Object.fromEntries(Object.entries(this.options.mounts ?? {}).map(([path, dir]) => [path, new ReadonlyProvider(new RealFSProvider(dir))]));
       return await VM.create({
+        ...machine,
         sandbox: { vmm: "krun", imagePath, rootDiskPath: root, rootDiskFormat: "raw", rootDiskDeleteOnClose: true },
         // Always the user-space network stack: krun without it lets guest sockets reach the host's loopback (TSI).
         httpHooks: createHttpHooks(this.options.network ? {} : { allowedHosts: [] }).httpHooks,
         allowWebSockets: false,
         dns: { mode: "synthetic" },
-        vfs: { mounts: { [GUEST_WORK]: new RealFSProvider(this.workspace.work), [`${GUEST_WORK}/.git`]: new ReadonlyProvider(new RealFSProvider(this.workspace.gitDir)), "/scratch": new RealFSProvider(this.workspace.scratch) } },
+        vfs: { mounts: { ...extra, [GUEST_WORK]: new RealFSProvider(this.workspace.work), [`${GUEST_WORK}/.git`]: new ReadonlyProvider(new RealFSProvider(this.workspace.gitDir)), "/scratch": new RealFSProvider(this.workspace.scratch) } },
         env: ENV,
         sessionLabel: "pi-durable-shared sandbox",
       });
@@ -207,6 +219,19 @@ export class Sandbox {
       signal?.removeEventListener("abort", onAbort);
       await stopping;
     }
+  }
+
+  /** Starts `argv` in /workspace beside the commands of `run`, for a program the caller talks to line by line; it ends by itself or with `close`. */
+  async start(argv: string[], env: Record<string, string> = {}): Promise<GuestProcess> {
+    const proc = (await this.#boot()).exec(argv, { cwd: GUEST_WORK, env, stdin: true, stdout: "pipe", stderr: "pipe" });
+    let stderr = "";
+    proc.stderr!.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-TAIL); });
+    // The caller reads whole lines, so a program that never ends one would fill the host's memory.
+    let open = 0;
+    proc.stdout!.on("data", (chunk: Buffer) => { const last = chunk.lastIndexOf(10); open = last < 0 ? open + chunk.length : chunk.length - last - 1; if (open > MAX_LINE_BYTES) proc.kill("SIGKILL"); });
+    const ended = proc.result.then((result) => ({ code: result.exitCode, stderr }));
+    ended.catch(() => undefined);
+    return { write: async (text) => { if (!proc.write(text)) await proc.drain(); }, lines: createInterface({ input: proc.stdout!, crlfDelay: Infinity }), ended };
   }
 
   /** Stops the VM and removes its disk; later commands are refused. */

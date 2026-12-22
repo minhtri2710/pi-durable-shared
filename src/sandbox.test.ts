@@ -95,6 +95,25 @@ test("a timeout or an abort kills the command's whole process group; output stre
   } finally { await sandbox.close(); await f.done(); }
 });
 
+test("a started program is talked to line by line on a machine of the given size, and sees a mounted directory it cannot write", vm, async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false, mounts: { "/extra/one": f.repo }, machine: { memory: "2G", cpus: 3, disk: "3G" } });
+  try {
+    const program = 'require("readline").createInterface({ input: process.stdin }).on("line", (line) => console.log(line.toUpperCase())).on("close", () => {}); console.error("note:" + process.env.SAID); process.on("SIGTERM", () => {})';
+    const guest = await sandbox.start(["node", "-e", program], { SAID: "hi" });
+    const lines = guest.lines[Symbol.asyncIterator]();
+    for (const word of ["one", "two"]) { await guest.write(word + "\n"); assert.equal((await lines.next()).value, word.toUpperCase()); }
+    const beside = await sandbox.run("cat /extra/one/a.txt && nproc && free -m | awk '/Mem/ {print $2}' && df -m / | awk 'NR==2 {print $2}'");
+    const [text, cpus, memory, disk] = beside.output.trim().split("\n");
+    assert.deepEqual([text, cpus], ["one", "3"], "commands run beside it");
+    assert.ok(Number(memory) > 1500 && Number(disk) > 2000, beside.output);
+    assert.notEqual((await sandbox.run("echo x > /extra/one/a.txt")).code, 0);
+    assert.equal(await readFile(join(f.repo, "a.txt"), "utf8"), "one\n");
+    const failed = await sandbox.start(["node", "-e", 'console.error("why"); process.exit(4)']);
+    assert.deepEqual(await failed.ended, { code: 4, stderr: "why\n" });
+  } finally { await sandbox.close(); await f.done(); }
+});
+
 test("the sandbox is available on this host; where it is not, commands are refused, never run unconfined", vm, async () => {
   assert.equal(await sandboxProblem(), undefined);
   const runner = process.env.GONDOLIN_KRUN_RUNNER;
