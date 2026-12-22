@@ -155,6 +155,45 @@ jobs:
             console.log("imported " + names.length + " modules");
           '
 
+      # Installs the packed tarball for a small extension with the arguments Pi uses for git packages, which skip peers, and
+      # loads it with the pinned Pi. Pi supplies only some entries of its own packages, so an import of any other one fails
+      # here, while the smoke test above, with every peer installed, passes. Modules that import an optional package as they load are left out.
+      - name: Load the tarball as Pi does
+        timeout-minutes: 10
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          pi="$PWD/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+          dir=$(mktemp -d "$RUNNER_TEMP/probe-XXXXXX")
+          mkdir "$dir/agent" "$dir/cwd" "$dir/probe"
+          cd "$dir/probe"
+          node -e '
+            const { TARBALL, RUNNER_TEMP, PACKAGE } = process.env;
+            console.log(JSON.stringify({ name: "probe", version: "1.0.0", type: "module", pi: { extensions: ["./index.ts"] }, dependencies: { [PACKAGE]: "file:" + RUNNER_TEMP + "/pack/" + TARBALL } }));
+          ' > package.json
+          npm install --omit=dev --legacy-peer-deps --no-audit --no-fund
+          [ ! -e node_modules/@earendil-works/pi-ai ] || { echo "::error::the install brings its own pi-ai, which hides what Pi does not supply"; exit 1; }
+          node --input-type=module -e '
+            import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+            const dist = "node_modules/" + process.env.PACKAGE + "/dist/";
+            const names = readdirSync(dist).filter((f) => f.endsWith(".js")).map((f) => f.slice(0, -3));
+            const imports = (name) => [...readFileSync(dist + name + ".js", "utf8").matchAll(/\b(?:from|import)\s*"([^"]+)"/g)].map((m) => m[1]);
+            const optional = /^@earendil-works\/(?:pi-durable|chord|gondolin)(?:\/|$)/;
+            const needsOptional = (name, seen = new Set()) => !seen.has(name) && (seen.add(name), imports(name).some((from) => optional.test(from) || (from.startsWith("./") && needsOptional(from.slice(2, -3), seen))));
+            const left = names.filter((name) => needsOptional(name)), loaded = names.filter((name) => !left.includes(name));
+            for (const name of ["levels", "budget"]) if (!loaded.includes(name)) throw new Error(name + " is not loaded");
+            writeFileSync("index.ts", loaded.map((name) => "import " + JSON.stringify(process.env.PACKAGE + "/" + name) + ";\n").join("") + "export default (pi: any) => pi.registerCommand(\"probe-loaded\", { handler: async () => {} });\n");
+            console.log("probing " + loaded.length + " modules: " + loaded.join(" ") + "\nleft out: " + left.join(" "));
+          '
+          printf '{"packages":["%s"]}' "$dir/probe" > "$dir/agent/settings.json"
+          cd "$dir/cwd"
+          status=0
+          echo '{"id":"c","type":"get_commands"}' | PI_CODING_AGENT_DIR="$dir/agent" PI_OFFLINE=1 timeout 120 node "$pi" --mode rpc > "$dir/out" 2>&1 || status=$?
+          if [ "$status" != 0 ] || grep -q "Failed to load extension" "$dir/out" || ! grep -q '"probe-loaded"' "$dir/out"; then
+            cat "$dir/out"; echo "::error::Pi cannot load the tarball (exit $status)"; exit 1
+          fi
+          echo "Pi $(node "$pi" --version) loaded the probe"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
