@@ -117,7 +117,10 @@ test("a started program is talked to line by line on a machine of the given size
     assert.ok(Number(memory) > 1500 && Number(disk) > 2000, beside.output);
     assert.notEqual((await sandbox.run("echo x > /extra/one/a.txt")).code, 0);
     assert.equal(await readFile(join(f.repo, "a.txt"), "utf8"), "one\n");
-    assert.equal((await sandbox.run("ls -A /extra/one; cat /extra/one/.git/HEAD /extra/one/.env")).output.includes("ref:"), false, "a mount's credentials are hidden");
+    for (const name of [".env", ".env.local", ".envrc", ".npmrc"]) await writeFile(join(f.repo, name), "SECRET");
+    const hidden = await sandbox.run("cd /extra/one; ls -A; cat .git/HEAD .GIT/HEAD .env .ENV .env.local .envrc .npmrc .NPMRC");
+    assert.doesNotMatch(hidden.output, /SECRET|ref:/, "a mount's credentials are hidden");
+    assert.equal(hidden.output.split("\n")[0], "a.txt");
     const long = "x".repeat(3_000_000);
     await Promise.all([guest.write(long + "\n"), guest.write("short\n")]);
     assert.equal((await lines.next()).value, long.toUpperCase());
@@ -128,6 +131,13 @@ test("a started program is talked to line by line on a machine of the given size
     const early: string[] = [];
     for await (const line of failed.lines) early.push(line);
     assert.deepEqual(early, ["early"], "output written before anyone read is kept");
+    await assert.rejects(failed.write(""), /has ended/);
+    const left = await sandbox.start(["node", "-e", 'console.log("head"); process.stdout.write("b".repeat(3e6), () => process.exit(5))']);
+    for await (const line of left.lines) { assert.equal(line, "head"); break; }
+    assert.equal((await left.ended).code, 5, "a program no one reads any more can still end");
+    const endless = await sandbox.start(["head", "-c", "90000000", "/dev/zero"]);
+    await assert.rejects(async () => { for await (const _ of endless.lines); }, /a line is longer/);
+    assert.notEqual((await endless.ended).code, 0, "a line without end stops its program");
   } finally { await sandbox.close(); await f.done(); }
 });
 

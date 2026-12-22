@@ -16,8 +16,8 @@ const PACKAGES = ["git", "ripgrep", "fd"];
 const TAIL = 4000;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const WRITE_BYTES = 256 * 1024;
-/** Files of a mounted directory that may hold credentials: the guest does not see them. */
-const PRIVATE = /(^|\/)(\.git|\.npmrc|\.env(\.[^/]*)?)(\/|$)/;
+/** Files of a mounted directory that may hold credentials: the guest does not see them. In any case, as a Mac's disk opens `.ENV` for `.env`. */
+const PRIVATE = /(^|\/)(\.git|\.npmrc|\.env(rc|\.[^/]*)?)(\/|$)/iu;
 const GUEST_WORK = "/workspace";
 /**
  * In every guest command's environment and never on the host, so a test can tell it runs inside the sandbox, where no
@@ -92,9 +92,15 @@ function guestImage() {
  * fast as they are taken. A line of more than `maxBytes` throws, so one that never ends cannot fill the memory.
  */
 export async function* readLines(stream: AsyncIterable<Buffer | string>, maxBytes = MAX_LINE_BYTES): AsyncGenerator<string> {
-  let parts: Buffer[] = [], size = 0;
-  const add = (part: Buffer) => { size += part.length; if (size > maxBytes) throw new Error(`a line is longer than ${maxBytes} bytes`); parts.push(part); };
-  const take = () => { const line = Buffer.concat(parts).toString("utf8"); parts = []; size = 0; return line; };
+  // One buffer that doubles, not a list of the pieces: a line sent byte by byte would cost far more than its size.
+  let held = Buffer.alloc(0), size = 0;
+  const add = (part: Buffer) => {
+    if (size + part.length > maxBytes) throw new Error(`a line is longer than ${maxBytes} bytes`);
+    if (size + part.length > held.length) { const grown = Buffer.allocUnsafe(Math.max(4096, 2 * (size + part.length))); held.copy(grown, 0, 0, size); held = grown; }
+    part.copy(held, size);
+    size += part.length;
+  };
+  const take = () => { const line = held.toString("utf8", 0, size); size = 0; if (held.length > WRITE_BYTES) held = Buffer.alloc(0); return line; };
   for await (const data of stream) {
     const chunk = typeof data === "string" ? Buffer.from(data) : data;
     let from = 0;
@@ -104,7 +110,7 @@ export async function* readLines(stream: AsyncIterable<Buffer | string>, maxByte
   if (size) yield take();
 }
 
-/** `mounts` are more host directories the guest sees, by guest path, read-only and without their `.git`, `.npmrc` and `.env` files. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
+/** `mounts` are more host directories the guest sees, by guest path, read-only and without their `.git`, `.npmrc`, `.env` and `.envrc` files. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
 export type SandboxOptions = { network: boolean; mounts?: Record<string, string>; machine?: { memory?: string; cpus?: number; disk?: string } };
 /** A program `Sandbox.start` runs: `write` feeds its stdin and fails once it has ended, `lines` is its stdout (see {@link readLines}), and `ended` its exit code with the end of its stderr. */
 export type GuestProcess = { write: (text: string) => Promise<void>; lines: AsyncIterable<string>; ended: Promise<{ code: number; stderr: string }> };
@@ -251,18 +257,24 @@ export class Sandbox {
     // One write at a time: a long text goes in pieces, which another's must not come between.
     const write = (text: string) => {
       const written = writes.then(async () => {
-        const data = Buffer.from(text);
+        const data = Buffer.from(text), check = () => { if (over) throw new Error("the program has ended"); };
+        check();
         for (let at = 0; at < data.length; at += WRITE_BYTES) {
-          if (!over) { proc.write(data.subarray(at, at + WRITE_BYTES)); await proc.drain(); }
-          if (over) throw new Error("the program has ended");
+          proc.write(data.subarray(at, at + WRITE_BYTES));
+          await proc.drain();
+          // Gondolin releases its writers just before it reports the end.
+          await new Promise(setImmediate);
+          check();
         }
       });
       writes = written.catch(() => undefined);
       return written;
     };
     const lines = async function* () {
-      try { yield* readLines(proc.stdout!); }
+      // The stream outlives the reading: destroyed, it would take no more output, and a program still writing would never end.
+      try { yield* readLines(proc.stdout!.iterator({ destroyOnReturn: false })); }
       catch (error) { proc.kill("SIGKILL"); throw error; }
+      finally { proc.stdout!.resume(); }
     };
     return { write, lines: lines(), ended };
   }
