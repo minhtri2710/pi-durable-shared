@@ -150,11 +150,13 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 
 **`durable-store`**: `readDurableStore(file, read)` reads a saved database without changing it.
 
+**`pi-modules`**: `usePiModules()` lets a command of your package run outside Pi. Pi installs a package without Pi's own packages; after this call, one that is missing is taken from the installed Pi. Call it first, then load your other files with `await import()`.
+
 ## MCP servers for workers
 
-**`mcp-tools`** connects workers to the servers in the agent folder's `mcp.json`, separately from Pi's own connections.
+**`mcp-tools`** connects workers to the servers in the agent folder's `mcp.json` and, in a project the user trusts, the project's `.pi/mcp.json`, separately from Pi's own connections.
 
-- `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. Servers listed only in a project are not used.
+- `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. A project entry replaces the user's server of the same name; one without `command` or `url` only changes its `enabled`, `exposure` or `toolExposure`. `holdWorkers` says which project is in use.
 - `workerMcp(agentDir)` returns the servers as they are now. `workerMcpReady(agentDir)` waits until each has connected or failed.
 - One failing server does not stop the others. Its reason is in `errors`, and it can be tried again after 30 seconds.
 - A server that needs a sign-in uses the one made with `pi mcp login <name>`. Workers never open a browser.

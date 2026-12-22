@@ -2,12 +2,13 @@ import { readFileSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { defineExtension, defineTool, hook, ToolTask, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
   createMcpResultSchema,
   createMcpToolName,
   isMcpInputSchemaDeclarable,
+  isMcpServerOverride,
   limitMcpContent,
   McpAuthRequiredError,
   McpClient,
@@ -133,8 +134,9 @@ type AuthResolver = (provider: string) => Promise<string | undefined>;
 // On globalThis, not module-local: a /reload loads this module again, and its own variable would open the servers a second
 // time while the first set stays open. `holders`: the sessions of pi-swarm and pi-teamwork using the set; the last to let go closes it.
 // `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
+// `project`: the trusted project whose `.pi/mcp.json` is read too, set by the session that held the set last: Pi runs one session at a time.
 // `listeners`: called after every change, by key, so a module loaded again replaces its own.
-const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; configStamp?: string; authStamp?: string; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void> }));
+const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; configStamp?: string; authStamp?: string; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void>; project?: string; projectStamp?: string }));
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
@@ -142,6 +144,9 @@ export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
 
 const readJson = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; } };
 const mcpConfigFile = (agentDir: string) => join(agentDir, "mcp.json");
+// Pi's CONFIG_DIR_NAME, which this package cannot import without loading a copy of pi-coding-agent of its own.
+const projectConfigFile = (project: string) => join(project, ".pi", "mcp.json");
+const projectStampOf = (project: string | undefined) => project === undefined ? "none" : `${project}:${fileStamp(projectConfigFile(project))}`;
 const mcpAuthFile = (agentDir: string) => join(agentDir, "mcp-auth.json");
 /** Lightweight file stamp (stat only) so external edits to mcp.json or OAuth sign-ins in mcp-auth.json trigger reconcile without waiting for mcp_servers_change or RETRY_MS. */
 const fileStamp = (file: string): string => {
@@ -201,13 +206,36 @@ export async function saveToTempFile(data: string | Uint8Array, extension: strin
   return file;
 }
 
-/** The servers workers use: every server the user-level `<agentDir>/mcp.json` defines, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
-function selectedServers(agentDir: string, errors: string[]) {
-  const defined = (readJson(mcpConfigFile(agentDir)) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
-  const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; fingerprint: string }[] = [];
+/** What an entry of the project's file without a server of its own may change of the user-level one, as Pi's OVERRIDE_KEYS. */
+const OVERRIDE_KEYS = ["enabled", "exposure", "toolExposure"];
+type Definition = { entry: unknown; project?: string };
+/** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or, without a command or url, change its switches. As Pi's loadMcpConfig merges them. */
+function definedServers(agentDir: string, project: string | undefined, errors: string[]): Map<string, Definition> {
+  const serversOf = (file: string) => (readJson(file) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
+  const defined = new Map<string, Definition>(Object.entries(serversOf(mcpConfigFile(agentDir))).map(([name, entry]) => [name, { entry }]));
+  if (project === undefined) return defined;
+  const file = projectConfigFile(project);
+  let own: Record<string, unknown>;
+  // A broken project file leaves the user's own servers in use.
+  try { own = serversOf(file); } catch (error) { errors.push(`${file}: ${error instanceof Error ? error.message : String(error)}`); return defined; }
+  for (const [name, entry] of Object.entries(own)) {
+    if (isRecord(entry) && isMcpServerOverride(entry)) {
+      const base = defined.get(name), extra = Object.keys(entry).filter((key) => !OVERRIDE_KEYS.includes(key));
+      if (!isRecord(base?.entry)) errors.push(`${file}: server "${name}" needs "command" or "url", or a user-level server to override`);
+      else if (extra.length) errors.push(`${file}: server "${name}": an override can only set ${OVERRIDE_KEYS.join(", ")}`);
+      else defined.set(name, { ...base, entry: { ...base.entry, ...entry } });
+    } else if (isRecord(entry) && entry.auth !== undefined) errors.push(`${file}: server "${name}": auth is only allowed in the user-level mcp.json`);
+    else defined.set(name, { entry, project });
+  }
+  return defined;
+}
+
+/** The servers workers use: every server `definedServers` finds, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
+function selectedServers(agentDir: string, project: string | undefined, errors: string[]) {
+  const defined = definedServers(agentDir, project, errors);
+  const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; project?: string; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
-  for (const name of Object.keys(defined)) {
-    const entry = defined[name];
+  for (const [name, { entry, project: from }] of defined) {
     if (entry && typeof entry === "object") {
       const { enabled, workers } = entry as { enabled?: unknown; workers?: unknown };
       if (workers !== undefined && typeof workers !== "boolean") {
@@ -233,7 +261,7 @@ function selectedServers(agentDir: string, errors: string[]) {
       continue;
     }
     namespaces.set(ns, name);
-    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir }) });
+    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, ...(from ? { project: from } : {}), fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir, project: from }) });
   }
   return chosen;
 }
@@ -245,7 +273,7 @@ function buildTransport(server: ReturnType<typeof selectedServers>[number]): { t
       transport: new StdioTransport({
         command: expandHome(config.command),
         args: config.args?.map(expandHome),
-        cwd: config.cwd ? expandHome(config.cwd) : undefined,
+        cwd: server.project ? resolve(server.project, expandHome(config.cwd ?? ".")) : config.cwd ? expandHome(config.cwd) : undefined,
         env: expandAll(config.env),
         inheritEnv: true,
       }),
@@ -471,15 +499,16 @@ function publish() {
   }
 }
 
-/** Reads `<agentDir>/mcp.json` again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
+/** Reads `<agentDir>/mcp.json` and the trusted project's again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
 function reconcile(agentDir: string) {
   shared.stale = false;
   shared.configStamp = fileStamp(mcpConfigFile(agentDir));
+  shared.projectStamp = projectStampOf(shared.project);
   shared.authStamp = fileStamp(mcpAuthFile(agentDir));
   sweepTempFilesOnce();
   const errors: string[] = [];
   let servers: Server[] = [];
-  try { servers = selectedServers(agentDir, errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
+  try { servers = selectedServers(agentDir, shared.project, errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
   const entries = shared.entries ??= new Map();
   const byName = new Map(servers.map((server) => [server.name, server]));
   for (const [name, entry] of entries) {
@@ -497,8 +526,8 @@ function reconcile(agentDir: string) {
 /**
  * The worker MCP servers as they stand now, without waiting for one still connecting. `agentDir` is Pi's `getAgentDir()`,
  * passed by the extension so this package never loads a copy of pi-coding-agent of its own. The first call starts
- * connecting every server of `<agentDir>/mcp.json`, once per process; a call after `invalidateWorkerMcp()`, after `mcp.json`
- * changes on disk, after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the
+ * connecting every server of `<agentDir>/mcp.json` and of the project `holdWorkerMcp` named, once per process; a call after
+ * `invalidateWorkerMcp()`, after either file or the project changes, after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the
  * configuration had errors, reads mcp.json again and connects what changed and what failed.
  */
 export function workerMcp(agentDir: string): Promise<Connected> {
@@ -506,7 +535,7 @@ export function workerMcp(agentDir: string): Promise<Connected> {
   const values = [...shared.entries?.values() ?? []];
   const hasFailed = values.some((entry) => entry.status === "failed");
   const retry = values.some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
-  const configChanged = shared.view !== undefined && fileStamp(mcpConfigFile(agentDir)) !== shared.configStamp;
+  const configChanged = shared.view !== undefined && (fileStamp(mcpConfigFile(agentDir)) !== shared.configStamp || projectStampOf(shared.project) !== shared.projectStamp);
   const authChanged = shared.view !== undefined && hasFailed && fileStamp(mcpAuthFile(agentDir)) !== shared.authStamp;
   if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile(agentDir);
   return shared.view!;
@@ -535,11 +564,11 @@ export function invalidateWorkerMcp() {
 /** Closes the connections, and waits for those still connecting to close; the next `workerMcp` connects again. */
 export async function closeWorkerMcp() {
   const entries = shared.entries;
-  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;
+  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.project = undefined; shared.projectStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;
   await Promise.all([...entries?.values() ?? []].map((entry) => entry.link ? closeLink(entry.link) : entry.settled));
 }
-/** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. */
-export function holdWorkerMcp(holder: string) { (shared.holders ??= new Set()).add(holder); }
+/** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. `project`: the session's directory when the user trusts it, whose `.pi/mcp.json` is then read too. */
+export function holdWorkerMcp(holder: string, project?: string) { (shared.holders ??= new Set()).add(holder); shared.project = project; }
 /** `holder` is done with the connections: the last holder closes them, so one session ending leaves the others theirs. */
 export async function releaseWorkerMcp(holder: string) {
   shared.holders?.delete(holder);

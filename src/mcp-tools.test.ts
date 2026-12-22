@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,32 @@ test("workers get every enabled server of mcp.json, and a call reaches the serve
     const result = await tool.execute({ text: "hi" }, {}, {});
     assert.deepEqual(result.output, [{ type: "text", text: "echo: hi" }]);
   } finally { await closeWorkerMcp(); }
+});
+
+test("a trusted project's servers join the user's, replace one of the same name and switch one off; an untrusted project's are never started", async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-"))), { holdWorkers, releaseWorkers } = await import("./worker-host.ts");
+  const ctx = (trusted: boolean) => ({ cwd: project, isProjectTrusted: () => trusted, sessionManager: { getSessionId: () => "project" } }) as never;
+  const server = { command: process.execPath, args: [fixture] };
+  write("mcp.json", { mcpServers: { mine: server, both: { command: "/nonexistent" }, off: server } });
+  mkdirSync(join(project, ".pi"));
+  // Started in the project, so a path relative to it is found.
+  writeFileSync(join(project, "server.mjs"), readFileSync(fixture));
+  writeFileSync(join(project, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { own: { command: process.execPath, args: ["server.mjs"] }, both: server, off: { enabled: false }, lost: { enabled: true }, paid: { url: "https://mcp.invalid", auth: { provider: "p" } } } }));
+  const names = async () => { const view = await workerMcpReady(AGENT_DIR); return { tools: view.tools.map((tool) => tool.name), errors: view.errors }; };
+  try {
+    holdWorkers("pi-test", ctx(false));
+    assert.deepEqual((await names()).tools, ["mcp__mine__echo", "mcp__off__echo"]);
+    holdWorkers("pi-test", ctx(true));
+    const trusted = await names();
+    assert.deepEqual(trusted.tools, ["mcp__both__echo", "mcp__mine__echo", "mcp__own__echo"]);
+    assert.equal(trusted.errors.length, 2, trusted.errors.join("\n"));
+    assert.match(trusted.errors[0]!, /"lost" needs "command" or "url"/);
+    assert.match(trusted.errors[1]!, /"paid": auth is only allowed in the user-level/);
+    writeFileSync(join(project, ".pi", "mcp.json"), "{ broken");
+    const broken = await names();
+    assert.deepEqual(broken.tools, ["mcp__mine__echo", "mcp__off__echo"], "the user's own servers stay");
+    assert.match(broken.errors.join("\n"), /\.pi\/mcp\.json/);
+  } finally { await releaseWorkers("pi-test", ctx(true)); rmSync(project, { recursive: true, force: true }); }
 });
 
 test("CIMD config of an enabled server is validated before connecting, and a disabled one is skipped", async () => {

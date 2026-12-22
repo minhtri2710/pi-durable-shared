@@ -18,7 +18,8 @@ export function configureWorkerHost(pi: Pick<ExtensionAPI, "getSettings">) {
 /** The session claims the worker MCP connections and code mode sandbox for `pkg`; held before a runtime connects, so another session letting go cannot close them. */
 export function holdWorkers(pkg: string, ctx: ExtensionContext) {
   const holder = sessionHolder(pkg, ctx);
-  holdWorkerMcp(holder);
+  // Only a project the user trusts names servers to start, as in Pi; a context that cannot say is not trusted.
+  holdWorkerMcp(holder, ctx.isProjectTrusted?.() === true ? ctx.cwd : undefined);
   holdWorkerCodemode(holder);
 }
 
