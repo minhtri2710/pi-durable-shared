@@ -1,6 +1,5 @@
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { thinkingBudgetForLevel } from "@earendil-works/pi-ai/api/simple-options";
-import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { estimateContextTokens, estimateTextTokens, thinkingBudgetForLevel } from "./token-estimate.ts";
 
 /** Pi's input estimate is the last reported count plus 3.5 characters per token for what follows; this margin covers denser text. */
 export const INPUT_MARGIN = 1.25;

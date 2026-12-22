@@ -14,9 +14,9 @@ import {
   type SimpleStreamOptions,
   type Usage,
 } from "@earendil-works/pi-ai";
-import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { addUsage as sumUsage } from "./isolated-session.ts";
 import { processState } from "./process-state.ts";
+import { estimateContextTokens, estimateTextTokens } from "./token-estimate.ts";
 
 /**
  * Prompt-cache warming for durable worker conversations, the worker-side port of pi-coding-agent's CacheWarmer: the
@@ -197,7 +197,7 @@ function addUsage(owner: object, key: string, usage: Usage) {
 }
 
 /**
- * Prompt size of a captured request via pi-ai's `estimateContextTokens`: the last applicable assistant message's
+ * Prompt size of a captured request via `estimateContextTokens`: the last applicable assistant message's
  * reported usage plus estimated trailing messages, or an estimate of messages, system prompt, and tools when none exists.
  */
 function promptTokens(context: Context): number {

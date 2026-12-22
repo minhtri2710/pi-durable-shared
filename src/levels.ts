@@ -1,7 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { MODEL_THINKING_LEVELS, type ModelThinkingLevel } from "@earendil-works/pi-ai/providers/model-schema";
+import { type AssistantMessage, isRetryableAssistantError, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { parseModel } from "./model.ts";
 import { processState } from "./process-state.ts";
@@ -14,6 +12,8 @@ export type LevelEntry = { model: string; thinking?: ModelThinkingLevel; max?: n
 export type LevelsConfig = Partial<Record<TaskLevel, LevelEntry[]>>;
 export type ResolvedLevel = { provider: string; modelId: string; spec: string; thinking?: ModelThinkingLevel };
 
+/** pi-ai's thinking levels in its order; Pi's extension loader does not supply the pi-ai subpath that exports them. A level pi-ai's type lacks or adds fails the typecheck here. */
+export const MODEL_THINKING_LEVELS: readonly ModelThinkingLevel[] = Object.keys({ off: 0, minimal: 0, low: 0, medium: 0, high: 0, xhigh: 0, max: 0 } satisfies Record<ModelThinkingLevel, 0>) as ModelThinkingLevel[];
 const THINKING: readonly string[] = MODEL_THINKING_LEVELS;
 
 /** The `levels` value of `file` checked: keys easy|medium|hard, each an array of { model: "provider/id", thinking?, max? }. Anything else throws and names the file. */

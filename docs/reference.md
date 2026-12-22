@@ -116,6 +116,7 @@ Only `~`, `~/` and `file://` are expanded; a leading `@` is an ordinary characte
 - `isTransientModelError` tells a temporary failure, such as a rate limit, from a lasting one, such as a wrong key.
 - `fallbackModel` picks the next model after a failure and puts the failed one last for 30 minutes.
 - `reportModelFallback` and `onModelFallback` announce a switch and listen for one.
+- `MODEL_THINKING_LEVELS` lists the thinking levels, from `off` to `max`.
 
 **`budget`**: `budgetedStream(stream, remaining, onRefuse)` fits every model request into the money left. It limits the answer's length, and does not send a request that leaves room for fewer than 256 output tokens. Sizes are estimates with a 25% margin, at the model's list price.
 
@@ -180,7 +181,7 @@ Output too large for the conversation goes to a temporary file, removed after se
 | `delegation-routing` | The shared advice that tells a model which kind of worker to use |
 | `read-description` | The `read` tool's description, reworded for a provider that rejects the original |
 | `retention` | Removes old temporary files of MCP servers |
-| `session-store`, `session-lock`, `mcp-oauth` | Used by the modules above |
+| `session-store`, `session-lock`, `mcp-oauth`, `token-estimate` | Used by the modules above |
 
 ## Testing
 
