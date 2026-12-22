@@ -117,8 +117,8 @@ test("a started program is talked to line by line on a machine of the given size
     assert.ok(Number(memory) > 1500 && Number(disk) > 2000, beside.output);
     assert.notEqual((await sandbox.run("echo x > /extra/one/a.txt")).code, 0);
     assert.equal(await readFile(join(f.repo, "a.txt"), "utf8"), "one\n");
-    for (const name of [".env", ".env.local", ".envrc", ".npmrc"]) await writeFile(join(f.repo, name), "SECRET");
-    const hidden = await sandbox.run("cd /extra/one; ls -A; cat .git/HEAD .GIT/HEAD .env .ENV .env.local .envrc .npmrc .NPMRC");
+    for (const name of [".env", ".env.local", ".envrc", ".envrc.local", ".npmrc"]) await writeFile(join(f.repo, name), "SECRET");
+    const hidden = await sandbox.run("cd /extra/one; ls -A; cat .git/HEAD .GIT/HEAD .env .ENV .env.local .envrc .envrc.local .npmrc .NPMRC");
     assert.doesNotMatch(hidden.output, /SECRET|ref:/, "a mount's credentials are hidden");
     assert.equal(hidden.output.split("\n")[0], "a.txt");
     const long = "x".repeat(3_000_000);

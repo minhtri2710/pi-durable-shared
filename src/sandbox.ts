@@ -17,7 +17,7 @@ const TAIL = 4000;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const WRITE_BYTES = 256 * 1024;
 /** Files of a mounted directory that may hold credentials: the guest does not see them. In any case, as a Mac's disk opens `.ENV` for `.env`. */
-const PRIVATE = /(^|\/)(\.git|\.npmrc|\.env(rc|\.[^/]*)?)(\/|$)/iu;
+const PRIVATE = /(^|\/)(\.git|\.npmrc|\.env(rc)?(\.[^/]*)?)(\/|$)/iu;
 const GUEST_WORK = "/workspace";
 /**
  * In every guest command's environment and never on the host, so a test can tell it runs inside the sandbox, where no
