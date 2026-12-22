@@ -20,6 +20,7 @@ test("writtenPath expands only ~, ~/ and file://", () => {
     ["a\u00a0b", join(cwd, "a\u00a0b")],
     ["~", homedir()],
     ["~/x", join(homedir(), "x")],
+    ["~/x/", join(homedir(), "x")],
     ["~x", join(cwd, "~x")],
     ["file:///etc/a%20b", "/etc/a b"],
     ["FILE:///etc/hosts", join(cwd, "FILE:/etc/hosts")],
@@ -30,7 +31,7 @@ test("writtenPath expands only ~, ~/ and file://", () => {
 test("readPaths tries what Pi's readCandidates tries, in its order", () => {
   assert.deepEqual(readPaths("@a\u00a0b", "/w"), ["/w/@a\u00a0b", "/w/@a b"]);
   for (const path of [
-    "", ".", "@types/x", "@/etc/hosts", "@~/.zshrc", "@a\u00a0link", "a\u00a0link", "a\u3000b\u2009c", "~", "~/x\u00a0y", "~\u00a0/x", "/abs/a\u202fb", "../x\u00a0y",
+    "", ".", "@types/x", "@/etc/hosts", "@~/.zshrc", "@a\u00a0link", "a\u00a0link", "a\u3000b\u2009c", "~", "~/x\u00a0y", "~/", "~/x/", "~/x//y", "~/../x", "~/x\u00a0y/", "~/z\u00a0a/", "x\u00a0y/", "~\u00a0/x", "/abs/a\u202fb", "../x\u00a0y",
     "Screenshot 1.02.03 PM.png", "Screenshot\u00a01.02.03\u202fPM.png", "Capture d'\u00e9cran.png", "Capture\u00a0d'\u00e9cran 1 am.png",
     "file:///etc/hosts", "file://localhost/a%C2%A0b/caf%C3%A9", "file:///a%C2%A0b/it's%201 PM.png", "file:///a%25%3F%23%5C%C2%A0b", "file:///C:/a%C2%A0b", "FILE:///a\u00a0b",
   ]) {

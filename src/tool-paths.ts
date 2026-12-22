@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
  * open it as an ordinary path instead, so a guard must take the throw as a refusal, never as a path that is fine.
  */
 export function writtenPath(path: string, cwd: string): string {
-  if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  if (path === "~") return resolve(homedir());
+  if (path.startsWith("~/")) return resolve(join(homedir(), path.slice(2)));
   return resolve(cwd, path.startsWith("file://") ? fileURLToPath(path) : path);
 }
 
