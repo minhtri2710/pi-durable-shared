@@ -21,11 +21,10 @@ const GUEST_WORK = "/workspace";
 const GUEST_MARKER = "PI_SANDBOX_GUEST";
 /**
  * The guest's environment: none of the host's; HOME in the scratch mount; git trusts the host-owned mounts. TMPDIR and
- * npm's cache are on the guest's own tmpfs /tmp: Gondolin's sandboxfs drops mtime changes (its SETATTR applies only mode
- * and size, so tests that age a temp file fail). npm opens at most 4 sockets and retries a fetch 5 times from 20 s on:
- * with npm's default 15 sockets, sandboxfs writes stall Gondolin's user-space network until fetches time out ("Exit
- * handler never called"; 3 of 6 installs failed, none of 6 with these settings). Remove once sandboxfs applies times
- * and its writes no longer stall the network.
+ * npm's cache are on the guest's own tmpfs /tmp, where a rename over an existing file is atomic (see Sandbox). npm opens
+ * at most 4 sockets and retries a fetch 5 times from 20 s on: with npm's default 15 sockets, writes to the mounts
+ * stalled Gondolin 0.14.0's user-space network until fetches timed out ("Exit handler never called"; 3 of 6 installs
+ * failed, none of 6 with these settings). Remove once installs pass without them; not tried on 0.15.0.
  */
 const ENV = { HOME: "/scratch/home", TMPDIR: "/tmp", npm_config_cache: "/tmp/npm-cache", npm_config_maxsockets: "4", npm_config_fetch_retries: "5", npm_config_fetch_retry_mintimeout: "20000", npm_config_fetch_retry_maxtimeout: "120000", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*", [GUEST_MARKER]: "1" };
 
@@ -135,15 +134,14 @@ export async function stopWithLimit(
  * that must stay offline need a sandbox of their own. Commands run one at a time; a timeout or abort kills the command's
  * process group. `close` ends the VM and every process in it: call it before host tools read `work`.
  *
- * Commands run as root in the guest. Gondolin 0.14.0 leaves no other way to write /workspace: `exec` takes no uid, and
- * its sandboxfs mounts are fixed to user_id=0 without allow_other, so any other guest user gets EACCES on them. Root
- * stays inside the VM (the host files it reaches are the mounts above, written as the host user), but it ignores mode
- * bits, so tests of permission refusals skip at uid 0. Remove once Gondolin's exec takes a uid or sandboxfs mounts
- * with allow_other: then run commands as an unprivileged user and drop those skips.
+ * Commands run as root in the guest: Gondolin 0.15.0's `exec` takes no uid. Root stays inside the VM (the host files it
+ * reaches are the mounts above, written as the host user), but it ignores mode bits, so tests of permission refusals skip
+ * at uid 0. The mounts are virtiofs with the host's owner and modes, so a guest user with the host user's uid can write
+ * them: running commands as that user would let those skips go.
  *
- * Replacing a file by rename is not atomic on /workspace: during Gondolin 0.14.0's sandboxfs rename over an existing
- * file, a concurrent reader can get ENOENT. Guest TMPDIR is tmpfs, where it is atomic. Remove this note once sandboxfs
- * renames atomically.
+ * Replacing a file by rename is not atomic on /workspace: during a rename over an existing file on Gondolin 0.15.0's
+ * mounts, a concurrent reader can get ENOENT. Guest TMPDIR is tmpfs, where it is atomic. Remove this note once the mounts
+ * rename atomically.
  */
 export class Sandbox {
   #vm: Promise<VM> | undefined;

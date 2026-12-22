@@ -113,7 +113,7 @@ function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegis
   };
 }
 
-/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with pi-durable 1.10.0's lightweight WASM image processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the description `readDescription` gives. */
+/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with pi-durable 1.11.0's lightweight WASM image processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the description `readDescription` gives. */
 export async function workerCodingTools(): Promise<Extension<ToolRegistration>> {
   // A failed build is not kept: the next call tries again.
   return codingTools.built ??= createNodePiImages()
