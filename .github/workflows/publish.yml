@@ -145,7 +145,7 @@ jobs:
           dir=$(mktemp -d "$RUNNER_TEMP/consumer-XXXXXX")
           cd "$dir"
           npm init -y >/dev/null
-          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/pack/$TARBALL" @earendil-works/gondolin@0.14.0 @earendil-works/chord@1.10.0 @earendil-works/pi-durable@1.10.0 @earendil-works/pi-tui@1.10.0
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/pack/$TARBALL" @earendil-works/gondolin@0.15.0 @earendil-works/chord@1.11.0 @earendil-works/pi-durable@1.11.0 @earendil-works/pi-tui@1.11.0
           node --input-type=module -e '
             import { readFileSync, readdirSync } from "node:fs";
             const root = new URL("./node_modules/" + process.env.PACKAGE + "/", "file://" + process.cwd() + "/");
