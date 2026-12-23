@@ -46,9 +46,12 @@ export const workspaceGit = (ws: Workspace, args: string[]) => [`--git-dir=${ws.
 export async function cloneWorkspace(repo: string, commit: string, dir: string, signal?: AbortSignal): Promise<Workspace> {
   const ws = { work: join(dir, "repo"), gitDir: join(dir, "repo.git"), scratch: join(dir, "scratch") };
   await mkdir(join(ws.scratch, "home"), { recursive: true });
-  await git(dir, ["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-local", "--no-checkout", `--separate-git-dir=${ws.gitDir}`, repo, ws.work], signal);
+  await git(dir, ["-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--origin", "origin", "--no-local", "--no-checkout", `--separate-git-dir=${ws.gitDir}`, repo, ws.work], signal);
   await rm(join(ws.work, ".git"));
   await git(dir, workspaceGit(ws, ["config", "core.hooksPath", "/dev/null"]), signal);
+  // A clone brings only what branches and tags reach. Protocol 2, git's default, serves any commit the repository has.
+  await git(dir, workspaceGit(ws, ["cat-file", "-e", `${commit}^{commit}`]), signal)
+    .catch(() => git(dir, ["-c", "protocol.version=2", ...workspaceGit(ws, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit])], signal));
   await git(dir, workspaceGit(ws, ["remote", "remove", "origin"]), signal);
   await git(dir, workspaceGit(ws, ["checkout", "--quiet", "--detach", commit]), signal);
   if ((await git(dir, workspaceGit(ws, ["rev-parse", "HEAD"]), signal)).trim() !== commit) throw new Error(`the clone is not at ${commit}`);

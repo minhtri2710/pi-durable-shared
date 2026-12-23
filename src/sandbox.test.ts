@@ -41,6 +41,25 @@ test("a workspace is the pinned checkout with its git metadata outside the tree,
   } finally { await f.done(); }
 });
 
+test("a commit no branch or tag reaches is checked out, whatever the user's git names a remote", async () => {
+  const f = await fixture();
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: f.repo, encoding: "utf8" }).trim();
+    git("checkout", "-q", "--detach");
+    await writeFile(join(f.repo, "a.txt"), "two\n");
+    git("commit", "-qam", "detached");
+    const commit = git("rev-parse", "HEAD");
+    git("checkout", "-q", "-");
+    process.env.GIT_CONFIG_GLOBAL = join(f.root, "gitconfig");
+    await writeFile(process.env.GIT_CONFIG_GLOBAL, "[clone]\n\tdefaultRemoteName = upstream\n");
+    await mkdir(join(f.root, "detached"));
+    const ws = await cloneWorkspace(f.repo, commit, join(f.root, "detached"));
+    assert.equal(await readFile(join(ws.work, "a.txt"), "utf8"), "two\n");
+    assert.equal(execFileSync("git", workspaceGit(ws, ["remote"]), { encoding: "utf8" }), "");
+  } finally { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; await f.done(); }
+});
+
 test("a sandboxed command edits its workspace but cannot touch git metadata, the host's files, environment or loopback, or the network unless allowed", vm, async () => {
   const f = await fixture();
   try {
