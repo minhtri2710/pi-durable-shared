@@ -796,3 +796,15 @@ test("an invalid project entry is reported and leaves the user's server of the s
     for (const error of errors) assert.ok(error.startsWith(join(project, ".pi", "mcp.json")), error);
   } finally { await releaseWorkerMcp("invalid-project"); rmSync(project, { recursive: true, force: true }); }
 });
+
+test("a call whose reconnect fails is labelled as any failed call", async () => {
+  const script = join(AGENT_DIR, "gone.mjs");
+  writeFileSync(script, `await import(${JSON.stringify(fixture)});`);
+  write("mcp.json", { mcpServers: { gone: { command: process.execPath, args: [script] } } });
+  try {
+    const echo = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
+    await assert.rejects(echo.execute({ text: "die" }, {}, {}));
+    rmSync(script);
+    await assert.rejects(echo.execute({ text: "again" }, {}, {}), /^Error: \[TRANSIENT\] /);
+  } finally { await closeWorkerMcp(); }
+});

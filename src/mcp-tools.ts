@@ -442,8 +442,9 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
       async execute(args, _api, context) {
         let result;
         for (let attempt = 1; ; attempt++) {
-          const active = await usable();
+          let active: McpClient | undefined;
           try {
+            active = await usable();
             result = await active.callTool(tool.name, args as Record<string, unknown>, { signal: context?.abortSignal });
             break;
           } catch (error) {
