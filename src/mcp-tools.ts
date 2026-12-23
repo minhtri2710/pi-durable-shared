@@ -564,12 +564,13 @@ export function workerMcp(agentDir: string): Promise<Connected> {
   if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile(agentDir);
   return shared.view!;
 }
-/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. */
+/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. Waiting retries none; the next call does. */
 export async function workerMcpReady(agentDir: string): Promise<Connected> {
   let view = await workerMcp(agentDir);
   while (view.connecting.length) {
     await Promise.all([...shared.entries?.values() ?? []].filter((entry) => entry.status === "connecting").map((entry) => entry.settled));
-    view = await workerMcp(agentDir);
+    // Not workerMcp: its retry of a failed server would start the servers still slow to connect again, round after round.
+    view = await (shared.view ?? workerMcp(agentDir));
   }
   return view;
 }

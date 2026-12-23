@@ -808,3 +808,20 @@ test("a call whose reconnect fails is labelled as any failed call", async () => 
     await assert.rejects(echo.execute({ text: "again" }, {}, {}), /^Error: \[TRANSIENT\] /);
   } finally { await closeWorkerMcp(); }
 });
+
+test("waiting for the servers does not start a failed one again; the next call does", async (t) => {
+  const log = join(AGENT_DIR, "starts"), script = join(AGENT_DIR, "never.mjs");
+  writeFileSync(log, "");
+  writeFileSync(script, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(log)}, "x"); setInterval(() => {}, 1000);`);
+  write("mcp.json", { mcpServers: { never: { command: process.execPath, args: [script], timeout: 1 }, broken: { command: "/nonexistent/server" } } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    const waiting = workerMcpReady(AGENT_DIR);
+    while ((await workerMcp(AGENT_DIR)).connecting.includes("broken")) await new Promise((resolve) => setTimeout(resolve, 20));
+    // The failure is old enough for a retry while the other server still connects.
+    t.mock.timers.tick(31_000);
+    assert.equal((await waiting).errors.length, 2);
+    assert.equal(readFileSync(log, "utf8"), "x");
+    assert.deepEqual((await workerMcp(AGENT_DIR)).connecting, ["broken", "never"]);
+  } finally { await closeWorkerMcp(); }
+});
