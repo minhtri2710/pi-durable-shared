@@ -38,10 +38,10 @@ test("writeFileAtomic writes the text as given, a new file with the mode it is g
 test("a rewrite keeps the file's mode, and updateJsonObject keeps the keys this version does not know", () => {
   const file = join(fresh(), "c.json");
   writeFileSync(file, JSON.stringify({ known: 1, unknown: { x: true } }), { mode: 0o640 });
-  chmodSync(file, 0o640);
+  chmodSync(file, 0o666);
   updateJsonObject(file, (raw) => { raw.known = 2; });
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { known: 2, unknown: { x: true } });
-  assert.equal(statSync(file).mode & 0o777, 0o640);
+  assert.equal(statSync(file).mode & 0o777, 0o666, "also the bits the umask cuts from a new file");
 });
 
 test("a symlinked file keeps its link and its target changes", () => {
@@ -52,6 +52,14 @@ test("a symlinked file keeps its link and its target changes", () => {
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.deepEqual(JSON.parse(readFileSync(real, "utf8")), { a: 1 });
   assert.deepEqual(readdirSync(where).sort(), ["link.json", "real.json"]);
+});
+
+test("a link whose target is missing keeps its link, and the target is created", () => {
+  const where = fresh(), link = join(where, "link.json");
+  symlinkSync(join("dotfiles", "real.json"), link);
+  writeJsonAtomic(link, { a: 1 });
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.deepEqual(JSON.parse(readFileSync(join(where, "dotfiles", "real.json"), "utf8")), { a: 1 });
 });
 
 test("an unreadable file is never overwritten by updateJsonObject, and a failed write leaves no temporary file", () => {

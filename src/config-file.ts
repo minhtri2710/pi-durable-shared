@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 /** The file's JSON object, or undefined when the file is missing. Anything else malformed throws and names the file, so a bad file is never overwritten. */
 export function readJsonObject(file: string): Record<string, unknown> | undefined {
@@ -16,18 +16,25 @@ export function readJsonObject(file: string): Record<string, unknown> | undefine
 }
 
 /**
- * Replaces the file's content with `text`: written beside the real file (a symlink keeps its link and its target changes)
+ * Replaces the file's content with `text`: written beside the real file (a symlink keeps its link and its target changes, or is created)
  * and renamed over it, so a crash, a second writer or a reader at the same moment never sees an empty or half-written
  * file. The file's mode is kept; a new file gets `mode` (less the umask). `wx`, so a file or link planted at the
  * temporary name is never followed.
  */
 export function writeFileAtomic(file: string, text: string, mode = 0o600) {
-  let target = file;
-  try { target = realpathSync(file); mode = statSync(target).mode & 0o777; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  let target = file, existing: number | undefined;
+  try { target = realpathSync(file); existing = statSync(target).mode & 0o777; } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    let link: string | undefined;
+    try { link = readlinkSync(file); } catch { /* no link: a new file */ }
+    if (link !== undefined) return writeFileAtomic(resolve(realpathSync(dirname(file)), link), text, mode);
+  }
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   try {
-    writeFileSync(temporary, text, { encoding: "utf-8", flag: "wx", mode });
+    writeFileSync(temporary, text, { encoding: "utf-8", flag: "wx", mode: existing ?? mode });
+    // The umask cuts the mode a file is created with.
+    if (existing !== undefined) chmodSync(temporary, existing);
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
