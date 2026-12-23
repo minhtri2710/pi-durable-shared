@@ -825,3 +825,14 @@ test("waiting for the servers does not start a failed one again; the next call d
     assert.deepEqual((await workerMcp(AGENT_DIR)).connecting, ["broken", "never"]);
   } finally { await closeWorkerMcp(); }
 });
+
+test("a wait for the servers ends when the last session lets go, and starts none again", async () => {
+  write("mcp.json", { mcpServers: { slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "1000" } } } });
+  try {
+    holdWorkerMcp("waiting");
+    const waiting = assert.rejects(workerMcpReady(AGENT_DIR), /closed while they connected/);
+    await releaseWorkerMcp("waiting");
+    await waiting;
+    assert.equal((globalThis as any)[Symbol.for("pi-worker-mcp")].entries, undefined);
+  } finally { await closeWorkerMcp(); }
+});

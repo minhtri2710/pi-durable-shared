@@ -564,13 +564,16 @@ export function workerMcp(agentDir: string): Promise<Connected> {
   if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile(agentDir);
   return shared.view!;
 }
-/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. Waiting retries none; the next call does. */
+/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. Waiting retries none; the next call does. Throws when they are closed meanwhile. */
 export async function workerMcpReady(agentDir: string): Promise<Connected> {
-  let view = await workerMcp(agentDir);
+  const opened = workerMcp(agentDir), { entries } = shared;
+  let view = await opened;
   while (view.connecting.length) {
-    await Promise.all([...shared.entries?.values() ?? []].filter((entry) => entry.status === "connecting").map((entry) => entry.settled));
+    await Promise.all([...entries?.values() ?? []].filter((entry) => entry.status === "connecting").map((entry) => entry.settled));
+    // Connecting again would leave servers running that no session holds.
+    if (shared.entries !== entries) throw new Error("The worker MCP servers were closed while they connected");
     // Not workerMcp: its retry of a failed server would start the servers still slow to connect again, round after round.
-    view = await (shared.view ?? workerMcp(agentDir));
+    view = await shared.view!;
   }
   return view;
 }
