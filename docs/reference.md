@@ -71,7 +71,7 @@ Two programs that update one file at the same moment do not wait for each other:
 
 **`process-state`**: `processState(key, init)` returns the same object for the same key as long as Pi runs, also after `/reload` and from a second copy of this package. Use it in place of module variables.
 
-**`reload-grace`**: `reloadGrace(register)` keeps something registered for five seconds after a reload, so the reloaded extension can take it over. If the extension was turned off, the registration then goes.
+**`reload-grace`**: `reloadGrace(register)` keeps something registered for up to 60 seconds after a reload, so the reloaded extension can take it over even when Pi installs packages first. If the extension was turned off, the registration goes after that time. `RELOAD_GRACE_MS` is the limit, for an extension that waits for its next instance itself.
 
 ## Commands and git
 

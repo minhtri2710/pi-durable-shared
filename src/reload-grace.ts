@@ -1,5 +1,8 @@
-/** How long after a reload what an instance registered stays: a next instance takes it over sooner; none does when the reload disabled the extension. */
-export const RELOAD_GRACE_MS = 5_000;
+/**
+ * How long after a reload what an instance registered stays: a next instance takes it over sooner; none does when the reload disabled the extension.
+ * Long, since Pi installs missing packages between the shutdown and the next start, and an instance cannot tell that from being disabled.
+ */
+export const RELOAD_GRACE_MS = 60_000;
 
 /**
  * Keeps what `register` registers (it returns the unregister) across a reload. `offer` registers it unless this instance

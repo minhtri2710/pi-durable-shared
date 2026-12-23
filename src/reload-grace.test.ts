@@ -15,7 +15,10 @@ test("a reload withdraws after the grace unless offered again; any other shutdow
   grace.offer();
   assert.equal(live.size, 1, "offering twice registers once");
   grace.shutdown("reload");
-  t.mock.timers.tick(RELOAD_GRACE_MS - 1);
+  // Pi installs missing packages before it starts the next instance.
+  t.mock.timers.tick(30_000);
+  assert.equal(live.size, 1, "a slow reload keeps the registration");
+  t.mock.timers.tick(RELOAD_GRACE_MS - 30_001);
   grace.offer();
   t.mock.timers.tick(RELOAD_GRACE_MS);
   assert.equal(live.size, 1, "an offer within the grace keeps the registration");
