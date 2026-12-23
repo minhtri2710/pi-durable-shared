@@ -764,3 +764,21 @@ test("a server gets its own timeout to connect", async () => {
     assert.ok(Date.now() - started < 10_000);
   } finally { await closeWorkerMcp(); }
 });
+
+test("a user mcp.json that cannot be read is reported and leaves the servers in use, and a BOM does not make it so", async () => {
+  const file = join(AGENT_DIR, "mcp.json"), good = JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+  writeFileSync(file, `\uFEFF${good}`);
+  try {
+    const first = await workerMcpReady(AGENT_DIR), echo = first.tools[0] as any;
+    assert.deepEqual(first.errors, []);
+    for (const broken of [good.slice(0, -1), "", "[]", '{"mcpServers":[]}']) {
+      writeFileSync(file, broken);
+      const view = await workerMcpReady(AGENT_DIR);
+      assert.equal(view.errors.length, 1, broken);
+      assert.deepEqual(view.links, first.links, broken);
+    }
+    assert.deepEqual((await echo.execute({ text: "still" }, {}, {})).output, [{ type: "text", text: "echo: still" }]);
+    writeFileSync(file, '{"mcpServers":{}}');
+    assert.deepEqual((await workerMcpReady(AGENT_DIR)).links, [], "a file that can be read and names no server closes them");
+  } finally { await closeWorkerMcp(); }
+});

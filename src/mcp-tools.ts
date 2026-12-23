@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import {
   type McpTransport,
 } from "@earendil-works/pi-mcp";
 import { McpOAuthAuthorizationRequiredError, type McpAuthProvider } from "@earendil-works/pi-mcp/oauth";
+import { readJsonObject } from "./config-file.ts";
 import { processState } from "./process-state.ts";
 import { MCP_TEMP_PREFIX, sweepTempFilesOnce } from "./retention.ts";
 import { WORKER_MCP_NAME } from "./guards-host.ts";
@@ -144,7 +145,6 @@ export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
 }
 
-const readJson = (file: string): unknown => { try { return JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; } };
 const mcpConfigFile = (agentDir: string) => join(agentDir, "mcp.json");
 // Pi's CONFIG_DIR_NAME, which this package cannot import without loading a copy of pi-coding-agent of its own.
 const projectConfigFile = (project: string) => join(project, ".pi", "mcp.json");
@@ -213,13 +213,17 @@ const OVERRIDE_KEYS = ["enabled", "exposure", "toolExposure"];
 type Definition = { entry: unknown; project?: string };
 /** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or, without a command or url, change its switches. As Pi's loadMcpConfig merges them. */
 function definedServers(agentDir: string, project: string | undefined, errors: string[]): Map<string, Definition> {
-  const serversOf = (file: string) => (readJson(file) as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ?? {};
+  const serversOf = (file: string) => {
+    const servers = readJsonObject(file)?.mcpServers ?? {};
+    if (!isRecord(servers)) throw new Error(`${file}: mcpServers must be an object`);
+    return servers;
+  };
   const defined = new Map<string, Definition>(Object.entries(serversOf(mcpConfigFile(agentDir))).map(([name, entry]) => [name, { entry }]));
   if (project === undefined) return defined;
   const file = projectConfigFile(project);
   let own: Record<string, unknown>;
   // A broken project file leaves the user's own servers in use.
-  try { own = serversOf(file); } catch (error) { errors.push(`${file}: ${error instanceof Error ? error.message : String(error)}`); return defined; }
+  try { own = serversOf(file); } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); return defined; }
   for (const [name, entry] of Object.entries(own)) {
     if (isRecord(entry) && isMcpServerOverride(entry)) {
       const base = defined.get(name), extra = Object.keys(entry).filter((key) => !OVERRIDE_KEYS.includes(key));
@@ -510,7 +514,7 @@ function publish() {
   }
 }
 
-/** Reads `<agentDir>/mcp.json` and the trusted project's again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. */
+/** Reads `<agentDir>/mcp.json` and the trusted project's again: a removed or changed server closes, a new one, a changed one and every failed one start connecting. A user-level file that cannot be read changes nothing. */
 function reconcile(agentDir: string) {
   shared.stale = false;
   shared.configStamp = fileStamp(mcpConfigFile(agentDir));
@@ -518,9 +522,13 @@ function reconcile(agentDir: string) {
   shared.authStamp = fileStamp(mcpAuthFile(agentDir));
   sweepTempFilesOnce();
   const errors: string[] = [];
-  let servers: Server[] = [];
-  try { servers = selectedServers(agentDir, shared.project, errors); } catch (error) { errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`); }
-  const entries = shared.entries ??= new Map();
+  const entries = shared.entries ??= new Map<string, Entry>();
+  let servers: Server[];
+  try { servers = selectedServers(agentDir, shared.project, errors); } catch (error) {
+    errors.push(`MCP configuration: ${error instanceof Error ? error.message : String(error)}`);
+    // A file that cannot be read, such as one half saved, says nothing about its servers: those in use stay, except another project's.
+    servers = [...entries.values()].map((entry) => entry.server).filter((server) => server.agentDir === agentDir && (server.project === undefined || server.project === shared.project));
+  }
   const byName = new Map(servers.map((server) => [server.name, server]));
   for (const [name, entry] of entries) {
     if (byName.get(name)?.fingerprint === entry.server.fingerprint) continue;
