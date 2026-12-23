@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { execWithTimeout, searchTools } from "./search-tools.ts";
 
 test("a timeout in milliseconds reaches exec as seconds, with the other options kept", async () => {
@@ -66,4 +70,13 @@ test("search truncates an oversized single line without splitting a surrogate pa
   assert.match(notice!, /truncated: first line exceeded 50KB/);
   assert.ok(Buffer.byteLength(body!, "utf8") <= 50 * 1024);
   assert.equal(Buffer.from(body!, "utf8").toString("utf8"), body!, "no lone surrogate left behind");
+});
+
+test("grep names the file of a match also when it searches one file", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "search-tools-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "a.txt"), "hello\n");
+  const grep = searchTools(cwd).tools!.find((tool) => tool.name === "grep")! as any;
+  const result = await grep.execute({ pattern: "hello", path: "a.txt" }, { env: new NodeExecutionEnv({ cwd }) }, BACKGROUND_CONTEXT);
+  assert.equal(result.output[0].text, "a.txt:1:hello\n");
 });
