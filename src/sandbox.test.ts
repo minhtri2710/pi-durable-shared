@@ -86,6 +86,10 @@ test("a timeout or an abort kills the command's whole process group; output stre
     const timed = await sandbox.run("sleep 30 & sleep 30", { timeoutMs: 500 });
     assert.equal(timed.timedOut, true);
     assert.ok(Date.now() - started < 10_000);
+    const escaped = Date.now();
+    assert.equal((await sandbox.run("setsid sleep 40 & sleep 40", { timeoutMs: 500 })).timedOut, true);
+    assert.equal((await sandbox.run("echo next")).output, "next\n", "the commands queued behind it run");
+    assert.ok(Date.now() - escaped < 20_000, "a process that left the group is not waited for");
     const controller = new AbortController();
     setTimeout(() => controller.abort(new Error("cancelled")), 300);
     await assert.rejects(sandbox.run("sleep 30", { signal: controller.signal }), /cancelled/);

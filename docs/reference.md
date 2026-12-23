@@ -85,7 +85,7 @@ Two programs that update one file at the same moment do not wait for each other:
 
 1. `cloneWorkspace(repo, commit, dir)` makes a separate copy of a repository, with its git data outside the copied files.
 2. `new Sandbox(workspace, { network })` starts the machine at the first command.
-3. `run(command, { timeoutMs, signal })` returns the exit code and the end of the output. Commands run one at a time.
+3. `run(command, { timeoutMs, signal })` returns the exit code and the end of the output. Commands run one at a time. A timeout kills the command's process group; a process that left the group is waited for at most 5 seconds more, and runs until `close()`.
 4. `start(argv, env)` runs a program you talk to line by line, beside the commands.
 5. `close()` ends the machine. Do this before other tools read the files.
 

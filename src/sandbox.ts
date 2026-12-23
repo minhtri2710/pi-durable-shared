@@ -165,7 +165,7 @@ export async function stopWithLimit(
  * `options.mounts` (read-only), none of the host's environment. Its network is Gondolin's user-space stack: with `network`, public HTTP(S) only (no internal
  * addresses, no WebSockets, no other protocols); without it, every request is refused. A process left running by one command lives on in the VM, so commands
  * that must stay offline need a sandbox of their own. Commands run one at a time; a timeout or abort kills the command's
- * process group. `close` ends the VM and every process in it: call it before host tools read `work`.
+ * process group, and stops waiting after STOP_TIMEOUT_MS for a process that left it. `close` ends the VM and every process in it: call it before host tools read `work`.
  *
  * Commands run as root in the guest: Gondolin 0.15.0's `exec` takes no uid. Root stays inside the VM (the host files it
  * reaches are the mounts above, written as the host user), but it ignores mode bits, so tests of permission refusals skip
@@ -224,20 +224,25 @@ export class Sandbox {
     // Monitor mode puts the command in a process group of its own, whose id the file holds for a kill.
     const proc = vm.exec(["/bin/bash", "-c", 'set -m; "$1" -c "$2" </dev/null & echo $! > "$0"; wait $!', pidFile, shell, command], { cwd: GUEST_WORK, stdout: "pipe", stderr: "pipe" });
     let output = "", timedOut = false, done = false, stopping: Promise<void> | undefined;
+    let markStopped!: () => void;
+    const stopped = new Promise<void>((resolve) => { markStopped = resolve; });
     const stop = () => stopping ??= stopWithLimit(
       () => vm.exec(["/bin/sh", "-c", 'p=$(cat "$0" 2>/dev/null) && kill -9 -- "-$p"', pidFile]),
       () => done,
-    );
+    ).then(markStopped);
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => { timedOut = true; void stop(); }, timeoutMs);
     timer?.unref?.();
     const onAbort = () => void stop();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const pump = (async () => { for await (const chunk of proc.output()) { onData?.(chunk.data); output = (output + chunk.text).slice(-TAIL); } })();
-      const [result] = await Promise.all([proc, pump]);
+      // Read on after the run was given up, so what still writes is not held, but no longer reported.
+      const pump = (async () => { for await (const chunk of proc.output()) { if (done) continue; onData?.(chunk.data); output = (output + chunk.text).slice(-TAIL); } })();
+      const finished = Promise.all([proc, pump]).then(([result]) => result.exitCode);
+      // A process that left the group holds the output open, and with it every command queued behind this one.
+      const code = await Promise.race([finished, stopped.then(() => 128 + 9)]);
       done = true;
       signal?.throwIfAborted();
-      return { code: result.exitCode, output, timedOut };
+      return { code, output, timedOut };
     } finally {
       done = true;
       clearTimeout(timer);
