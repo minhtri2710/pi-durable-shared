@@ -1,4 +1,4 @@
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { run as runCommand } from "./command.ts";
 
@@ -7,7 +7,7 @@ const GIT_MAX_BYTES = 64 * 1024;
 
 /**
  * Gives a worker its own worktree and branch, from HEAD, beside the repository: `<repo>.<host>-worktrees/<name>` on
- * branch `<host>/<name>`. `undo` removes only what this call made. Not under .git or a hidden directory: pi-guards asks a
+ * branch `<host>/<name>`. `undo` removes only what this call made, and a call that fails or is aborted removes it itself. Not under .git or a hidden directory: pi-guards asks a
  * person for every edit there, which would park each worker edit. `notRepository` is appended to the not-a-repository error.
  */
 export async function createWorktree(cwd: string, host: string, name: string, notRepository = "", signal?: AbortSignal) {
@@ -38,11 +38,28 @@ export async function createWorktree(cwd: string, host: string, name: string, no
   const inside = relative(base, path);
   if (!inside || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`worktree path leaves ${base}: ${path}`);
   try { await mkdir(dirname(path), { recursive: true }); } catch (error) { throw new Error(`worktree needs write access beside the repository, at ${dirname(path)}: ${error instanceof Error ? error.message : String(error)}`); }
-  await git(top, "worktree", "add", "-b", branch, path, "HEAD");
   // undo always runs without the creation signal so cleanup works after an abort.
   const cleanup = async (...args: string[]) => {
     const result = await runCommand("git", args, { cwd: top, timeoutMs: GIT_TIMEOUT_MS, maxBytes: GIT_MAX_BYTES });
     if (result.code !== 0) throw new Error(`git ${args[0]} failed (${result.code})`);
   };
-  return { cwd: join(path, relative(top, here)), path, branch, undo: async () => { await cleanup("worktree", "remove", "--force", path).catch(() => {}); await cleanup("branch", "-D", branch).catch(() => {}); } };
+  // Whatever the case, as a Mac's disk takes `Swarm/a` for `swarm/a`.
+  const hadBranch = await git(top, "for-each-ref", "--ignore-case", "--format=%(refname)", `refs/heads/${branch}`) !== "";
+  // Making the directory claims it: of two calls with one name only one does, and only that one cleans up. git takes an empty one.
+  const claimed = await mkdir(path).then(() => true, (error) => { if (error.code === "EEXIST") return false; throw error; });
+  const inTree = join(path, relative(top, here));
+  try {
+    await git(top, "worktree", "add", "-b", branch, path, "HEAD");
+    // An untracked directory is not in the checkout.
+    await mkdir(inTree, { recursive: true });
+  } catch (error) {
+    if (claimed) {
+      // Twice: git keeps a worktree it was still making locked.
+      await cleanup("worktree", "remove", "--force", "--force", path).catch(() => {});
+      await rm(path, { recursive: true, force: true }).catch(() => {});
+      if (!hadBranch) await cleanup("branch", "-D", branch).catch(() => {});
+    }
+    throw error;
+  }
+  return { cwd: inTree, path, branch, undo: async () => { await cleanup("worktree", "remove", "--force", path).catch(() => {}); await cleanup("branch", "-D", branch).catch(() => {}); } };
 }

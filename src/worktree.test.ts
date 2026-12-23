@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -68,4 +68,38 @@ test("a failing git worktree add surfaces git's stderr message", async () => {
   } finally {
     await first.undo();
   }
+});
+
+test("a creation that fails or is aborted after git made the checkout leaves neither it nor its branch, and never removes what was there", async () => {
+  const hooks = join(root, "hooks");
+  mkdirSync(hooks);
+  git(repo, "config", "core.hooksPath", hooks);
+  const hook = (body: string) => writeFileSync(join(hooks, "post-checkout"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const left = () => [existsSync(join(root, "repo.swarm-worktrees")) ? readdirSync(join(root, "repo.swarm-worktrees")) : [], git(repo, "branch", "--list", "swarm/*"), git(repo, "worktree", "list").split("\n").length];
+  try {
+    hook("exit 1");
+    await assert.rejects(createWorktree(repo, "swarm", "hook"), /git worktree failed/);
+    assert.deepEqual(left(), [[], "", 1]);
+    hook("sleep 10");
+    await assert.rejects(createWorktree(repo, "swarm", "stopped", "", AbortSignal.timeout(1_000)));
+    assert.deepEqual(left(), [[], "", 1]);
+    hook("exit 0");
+    git(repo, "branch", "swarm/mine");
+    await assert.rejects(createWorktree(repo, "swarm", "mine"), /already exists/);
+    assert.deepEqual(left(), [[], "swarm/mine", 1], "a branch from before the call stays");
+    git(repo, "branch", "-D", "swarm/mine");
+    const both = await Promise.allSettled([createWorktree(repo, "swarm", "twice"), createWorktree(repo, "swarm", "twice")]);
+    const made = both.flatMap((item) => item.status === "fulfilled" ? [item.value] : []);
+    assert.equal(made.length, 1);
+    assert.equal(existsSync(join(made[0]!.path, "pkg", "a.txt")), true, "the call that lost does not remove the other's checkout");
+    await made[0]!.undo();
+  } finally { git(repo, "config", "--unset", "core.hooksPath"); }
+});
+
+test("a worktree made from an untracked directory has that directory", async () => {
+  mkdirSync(join(repo, "untracked"));
+  const tree = await createWorktree(join(repo, "untracked"), "swarm", "untracked");
+  assert.equal(tree.cwd, join(tree.path, "untracked"));
+  assert.equal(existsSync(tree.cwd), true);
+  await tree.undo();
 });
