@@ -838,3 +838,14 @@ test("a wait for the servers ends when the last session lets go, and starts none
     assert.equal((globalThis as any)[Symbol.for("pi-worker-mcp")].entries, undefined);
   } finally { await closeWorkerMcp(); }
 });
+
+test("an mcp.json edited while a wait runs is read by the next call", async () => {
+  const slow = { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "500" } };
+  write("mcp.json", { mcpServers: { slow } });
+  try {
+    const waiting = workerMcpReady(AGENT_DIR);
+    write("mcp.json", { mcpServers: { slow, added: { command: process.execPath, args: [fixture] } } });
+    await waiting;
+    assert.deepEqual((await workerMcpReady(AGENT_DIR)).served.map((item) => item.name), ["added", "slow"]);
+  } finally { await closeWorkerMcp(); }
+});
