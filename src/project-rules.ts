@@ -44,6 +44,7 @@ function sliceHeadSafe(text: string, max: number) {
  * The user's and the project's AGENTS.md (or CLAUDE.md) text for a worker's instructions: `agentDir`'s (Pi's `getAgentDir()`), then each
  * directory from the filesystem root down to `cwd`, nearest last, so the nearest wins when they disagree. Global rules
  * keep a dedicated share of `max` so a large repository file never crowds them out; empty when there is none.
+ * In a worktree under `.pi/worktrees` the main checkout's file is left out when the worktree has its own copy, as Pi does.
  * The default `max` of 20000 characters holds a whole global AGENTS.md of about 10000 plus project files.
  */
 export function projectRules(cwd: string, agentDir: string, max = 20000): string {
@@ -59,8 +60,10 @@ export function projectRules(cwd: string, agentDir: string, max = 20000): string
   };
   const globalText = readDir(agentDir);
   const globalPart = globalText ? `# ${agentDir}\n${globalText}` : "";
+  const [tree, main] = /^(.*)\/\.pi\/worktrees\/[^/]+\/[^/]+/.exec(resolve(cwd)) ?? [];
+  const shadowed = tree && readDir(tree) ? main : undefined;
   const localParts = dirs
-    .filter((dir) => dir !== agentDir)
+    .filter((dir) => dir !== agentDir && dir !== shadowed)
     .flatMap((dir) => { const text = readDir(dir); return text ? [`# ${dir}\n${text}`] : []; });
   const localText = localParts.join("\n\n");
   if (!globalPart && !localText) return "";

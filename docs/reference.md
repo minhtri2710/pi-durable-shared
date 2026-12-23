@@ -77,7 +77,7 @@ Two programs that update one file at the same moment do not wait for each other:
 
 **`command`**: `run(command, args, { cwd, timeoutMs })` runs a program without a shell. A timeout or an abort kills it and its process group; a process that left the group is not killed and not waited for, but can no longer write its output. You get the exit code and the last 4,000 characters of output, or the beginning of standard output when you pass `maxBytes`. `git(cwd, args)` throws when git fails.
 
-**`worktree`**: `createWorktree(cwd, host, name)` makes a second checkout beside the repository, at `<repo>.<host>-worktrees/<name>` on branch `<host>/<name>`. The repository needs at least one commit. The result has an `undo` that removes the checkout and its branch; a call that fails or is aborted leaves neither.
+**`worktree`**: `createWorktree(cwd, host, name)` makes a second checkout inside the repository, at `.pi/worktrees/<host>/<name>` on branch `<host>/<name>`. The repository needs at least one commit. The result has an `undo` that removes the checkout and its branch; a call that fails or is aborted leaves neither.
 
 ## Containing an agent
 

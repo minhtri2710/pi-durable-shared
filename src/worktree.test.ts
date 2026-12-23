@@ -16,10 +16,11 @@ git(repo, "config", "user.email", "t@example.com"); git(repo, "config", "user.na
 writeFileSync(join(repo, "pkg", "a.txt"), "a");
 git(repo, "add", "."); git(repo, "commit", "-qm", "chore: first");
 
-test("a worktree lands beside the repository on a branch named for the host, keeps the sub directory, and undo removes only it", async () => {
+test("a worktree lands in the repository's .pi/worktrees, unseen by its status, on a branch named for the host, keeps the sub directory, and undo removes only it", async () => {
   const tree = await createWorktree(join(repo, "pkg"), "swarm", "scout-1");
-  assert.equal(tree.path, join(root, "repo.swarm-worktrees", "scout-1"));
+  assert.equal(tree.path, join(repo, ".pi", "worktrees", "swarm", "scout-1"));
   assert.equal(tree.branch, "swarm/scout-1");
+  assert.equal(git(repo, "status", "--porcelain"), "");
   assert.equal(tree.cwd, join(tree.path, "pkg"));
   assert.equal(existsSync(join(tree.cwd, "a.txt")), true);
   assert.match(git(repo, "branch", "--list", tree.branch), /swarm\/scout-1/);
@@ -42,7 +43,7 @@ test("a name that is not one safe path segment is refused before anything is cre
   for (const name of ["../escape", "a/b", "..", "a..b", "-x", ".hidden", "", "a b", "x.lock", "x."]) {
     await assert.rejects(createWorktree(repo, "swarm", name), /worktree name must be one path segment/, JSON.stringify(name));
   }
-  assert.equal(existsSync(join(root, "repo.swarm-worktrees", "escape")), false);
+  assert.equal(existsSync(join(repo, ".pi", "worktrees", "swarm", "escape")), false);
   assert.equal(existsSync(join(root, "escape")), false);
   assert.equal(git(repo, "branch", "--list", "swarm/*"), "");
   const tree = await createWorktree(repo, "swarm", "w-1.a_b");
@@ -54,7 +55,7 @@ test("createWorktree respects an aborted AbortSignal without creating anything",
   const controller = new AbortController();
   controller.abort(new Error("cancelled"));
   await assert.rejects(createWorktree(repo, "swarm", "aborted-1", "", controller.signal), /cancelled/);
-  assert.equal(existsSync(join(root, "repo.swarm-worktrees", "aborted-1")), false);
+  assert.equal(existsSync(join(repo, ".pi", "worktrees", "swarm", "aborted-1")), false);
   assert.equal(git(repo, "branch", "--list", "swarm/aborted-1"), "");
 });
 
@@ -75,7 +76,7 @@ test("a creation that fails or is aborted after git made the checkout leaves nei
   mkdirSync(hooks);
   git(repo, "config", "core.hooksPath", hooks);
   const hook = (body: string) => writeFileSync(join(hooks, "post-checkout"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  const left = () => [existsSync(join(root, "repo.swarm-worktrees")) ? readdirSync(join(root, "repo.swarm-worktrees")) : [], git(repo, "branch", "--list", "swarm/*"), git(repo, "worktree", "list").split("\n").length];
+  const left = () => [existsSync(join(repo, ".pi", "worktrees", "swarm")) ? readdirSync(join(repo, ".pi", "worktrees", "swarm")) : [], git(repo, "branch", "--list", "swarm/*"), git(repo, "worktree", "list").split("\n").length];
   try {
     hook("exit 1");
     await assert.rejects(createWorktree(repo, "swarm", "hook"), /git worktree failed/);
@@ -102,4 +103,13 @@ test("a worktree made from an untracked directory has that directory", async () 
   assert.equal(tree.cwd, join(tree.path, "untracked"));
   assert.equal(existsSync(tree.cwd), true);
   await tree.undo();
+});
+
+test("a worktree made from a linked one is in the main checkout, so removing the first keeps it", async () => {
+  const first = await createWorktree(repo, "swarm", "first");
+  const second = await createWorktree(first.cwd, "teamwork", "second");
+  assert.equal(second.path, join(repo, ".pi", "worktrees", "teamwork", "second"));
+  await first.undo();
+  assert.equal(existsSync(join(second.path, "pkg", "a.txt")), true);
+  await second.undo();
 });

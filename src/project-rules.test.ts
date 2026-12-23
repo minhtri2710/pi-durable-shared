@@ -85,3 +85,14 @@ test("precedence matches Pi: AGENTS.override.md beats AGENTS.md, and uppercase A
   assert.match(upperAgents, /upper agents rule/);
   assert.doesNotMatch(upperAgents, /fallback claude/);
 });
+
+test("a worktree under .pi/worktrees reads its own copy of the repository's rules, and the main checkout's when it has none", () => {
+  const main = join(ROOT, "main"), tree = join(main, ".pi", "worktrees", "swarm", "w-1"), inner = join(tree, "src");
+  mkdirSync(inner, { recursive: true });
+  writeFileSync(join(main, "AGENTS.md"), "main copy");
+  assert.match(projectRules(inner, AGENT_DIR), /main copy/);
+  writeFileSync(join(tree, "AGENTS.md"), "tree copy");
+  const text = projectRules(inner, AGENT_DIR);
+  assert.match(text, /tree copy/);
+  assert.doesNotMatch(text, /main copy/);
+});
