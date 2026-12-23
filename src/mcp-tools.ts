@@ -118,10 +118,11 @@ export function labelMcpError(message: string, error: unknown = message): string
 
 /** A server that failed is connected again by a call this long after it, as is a configuration that had errors. */
 const RETRY_MS = 30_000;
-type Link = { client: McpClient; authProvider?: McpAuthProvider; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient> };
+/** `stop` ends the attempt to connect that is running, if one is. */
+type Link = { client: McpClient; authProvider?: McpAuthProvider; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient>; stop?: () => void };
 type Server = ReturnType<typeof selectedServers>[number];
 /** One server of mcp.json: connecting, connected (`link` set) or failed (`error` set); `extension` is its namespace as it stands. */
-type Entry = { server: Server; status: "connecting" | "connected" | "failed"; at: number; error?: string; link?: Link; readOnly: string[]; extension: Extension<ToolRegistration>; settled: Promise<void> };
+type Entry = { server: Server; status: "connecting" | "connected" | "failed"; at: number; error?: string; link?: Link; readOnly: string[]; extension: Extension<ToolRegistration>; settled: Promise<void>; stop?: () => void };
 type Served = { name: string; fingerprint: string; link: Link; extension: Extension<ToolRegistration>; readOnly: string[] };
 /**
  * The worker MCP servers as they stand. `extensions`: one per server of mcp.json, each the code mode namespace
@@ -293,7 +294,8 @@ function buildTransport(server: ReturnType<typeof selectedServers>[number]): { t
   };
 }
 
-async function connectOnce(server: ReturnType<typeof selectedServers>[number], protocolOverride?: typeof STATELESS_PROTOCOL_VERSION, diag?: { stderrTail?: string }) {
+async function connectOnce(server: ReturnType<typeof selectedServers>[number], signal: AbortSignal, protocolOverride?: typeof STATELESS_PROTOCOL_VERSION, diag?: { stderrTail?: string }) {
+  signal.throwIfAborted();
   const { config } = server;
   const { transport, authProvider } = buildTransport(server);
   const client = new McpClient({
@@ -303,12 +305,13 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
     connectTimeoutMs: CONNECT_MS,
     ...(config.timeout ? { requestTimeoutMs: config.timeout * 1000 } : {}),
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
   try {
     // The listing is part of connecting: a server that initializes and then stalls on tools/list would otherwise hold every caller.
     const tools = await Promise.race([
       client.connect(transport).then(() => client.serverCapabilities?.tools ? client.listTools() : []),
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); timer.unref?.(); }),
+      new Promise<never>((_resolve, reject) => { onAbort = () => reject(signal.reason); signal.addEventListener("abort", onAbort, { once: true }); }),
     ]);
     return { client, tools, authProvider };
   } catch (error) {
@@ -322,14 +325,16 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], p
     throw error;
   } finally {
     clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
-async function connect(server: ReturnType<typeof selectedServers>[number]) {
+/** Connects `server`. Aborting `signal` ends the attempt and closes what it started. */
+async function connect(server: ReturnType<typeof selectedServers>[number], signal: AbortSignal) {
   const { config } = server;
   const diag: { stderrTail?: string } = {};
   try {
-    return await connectOnce(server, undefined, diag);
+    return await connectOnce(server, signal, undefined, diag);
   } catch (error) {
     if (
       server.kind === "stdio" &&
@@ -339,7 +344,7 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
     ) {
       diag.stderrTail = undefined;
       try {
-        return await connectOnce(server, STATELESS_PROTOCOL_VERSION, diag);
+        return await connectOnce(server, signal, STATELESS_PROTOCOL_VERSION, diag);
       } catch (retryError) {
         error = retryError;
       }
@@ -357,9 +362,10 @@ async function connect(server: ReturnType<typeof selectedServers>[number]) {
   }
 }
 
-/** Shuts a link: a reconnect in flight is awaited first, so it sees `shutdown` and closes the client it made instead of leaving it running; any in-flight OAuth refresh is awaited so rotated tokens are saved before shutdown. */
+/** Shuts a link: a reconnect in flight is stopped and awaited first, so no client it made is left running; any in-flight OAuth refresh is awaited so rotated tokens are saved before shutdown. */
 async function closeLink(link: Link) {
   link.shutdown = true;
+  link.stop?.();
   await link.reconnecting?.catch(() => {});
   await link.client.close().catch(() => {});
   await link.authProvider?.settled().catch(() => {});
@@ -395,11 +401,14 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
     if (link.shutdown) throw new Error(`MCP server ${server.name} is closed`);
     if (!link.dead) return link.client;
     // The dead client is closed before it is replaced: one whose session expired still holds its transport open.
-    link.reconnecting ??= link.client.close().catch(() => {}).then(() => link.authProvider?.settled().catch(() => {})).then(() => connect(server)).then(({ client: fresh, authProvider: freshAuth }) => {
+    if (link.reconnecting) return link.reconnecting;
+    const controller = new AbortController();
+    link.stop = () => controller.abort(new Error(`MCP server ${server.name} is closed`));
+    link.reconnecting = link.client.close().catch(() => {}).then(() => link.authProvider?.settled().catch(() => {})).then(() => connect(server, controller.signal)).then(({ client: fresh, authProvider: freshAuth }) => {
       // Closed while connecting: the new client is closed too, not left running for no one.
       if (link.shutdown) { void fresh.close().catch(() => {}); void freshAuth?.settled().catch(() => {}); throw new Error(`MCP server ${server.name} is closed`); }
       link.client = fresh; link.authProvider = freshAuth; link.dead = false; watch(fresh); return fresh;
-    }).finally(() => { link.reconnecting = undefined; });
+    }).finally(() => { link.reconnecting = undefined; link.stop = undefined; });
     return link.reconnecting;
   };
   const own = mcpNamespace(server.name);
@@ -461,13 +470,14 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
   return { link, readOnly, extension: defineExtension({ name: `${MCP_PREFIX}${server.name}`, namespace: { name: own, description: server.config.description ?? `MCP server ${server.name}` }, tools }) as Extension<ToolRegistration> };
 }
 
-/** Starts connecting `server`; when it connects or fails, its entry changes and every listener hears of it. A server replaced or closed meanwhile closes the client it got. */
+/** Starts connecting `server`; when it connects or fails, its entry changes and every listener hears of it. A server replaced or closed meanwhile is stopped, and closes the client it got. */
 function start(entries: Map<string, Entry>, server: Server, namespaces: readonly string[]) {
-  const entry: Entry = { server, status: "connecting", at: Date.now(), readOnly: [], extension: waitingExtension(server), settled: Promise.resolve() };
+  const controller = new AbortController();
+  const entry: Entry = { server, status: "connecting", at: Date.now(), readOnly: [], extension: waitingExtension(server), settled: Promise.resolve(), stop: () => controller.abort(new Error(`MCP server ${server.name} is closed`)) };
   entries.set(server.name, entry);
   const current = () => shared.entries === entries && entries.get(server.name) === entry;
-  entry.settled = connect(server).then(({ client, tools, authProvider }) => {
-    if (!current()) { void client.close().catch(() => {}).then(() => authProvider?.settled().catch(() => {})); return; }
+  entry.settled = connect(server, controller.signal).then(async ({ client, tools, authProvider }) => {
+    if (!current()) { await client.close().catch(() => {}); await authProvider?.settled().catch(() => {}); return; }
     Object.assign(entry, { status: "connected", at: Date.now() }, serve(server, client, authProvider, tools, namespaces));
     publish();
   }, (error) => {
@@ -515,6 +525,7 @@ function reconcile(agentDir: string) {
     if (byName.get(name)?.fingerprint === entry.server.fingerprint) continue;
     entries.delete(name);
     if (entry.link) void closeLink(entry.link);
+    else entry.stop?.();
   }
   const namespaces = servers.map((server) => mcpNamespace(server.name));
   for (const server of servers) if (entries.get(server.name)?.status !== "connecting" && entries.get(server.name)?.status !== "connected") start(entries, server, namespaces);
@@ -561,11 +572,11 @@ export function onWorkerMcpChange(key: string, listener: () => void) {
 export function invalidateWorkerMcp() {
   if (shared.view) shared.stale = true;
 }
-/** Closes the connections, and waits for those still connecting to close; the next `workerMcp` connects again. */
+/** Closes the connections, and stops those still connecting and waits for them to close; the next `workerMcp` connects again. */
 export async function closeWorkerMcp() {
   const entries = shared.entries;
   shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.project = undefined; shared.projectStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;
-  await Promise.all([...entries?.values() ?? []].map((entry) => entry.link ? closeLink(entry.link) : entry.settled));
+  await Promise.all([...entries?.values() ?? []].map((entry) => { if (entry.link) return closeLink(entry.link); entry.stop?.(); return entry.settled; }));
 }
 /** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. `project`: the session's directory when the user trusts it, whose `.pi/mcp.json` is then read too. */
 export function holdWorkerMcp(holder: string, project?: string) { (shared.holders ??= new Set()).add(holder); shared.project = project; }

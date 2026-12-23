@@ -728,3 +728,28 @@ test("workerMcp retries a failed OAuth server immediately when mcp-auth.json cha
   }
 });
 
+/** A server that answers while `down` does not exist, and never once it does. */
+function stallingServer() {
+  const down = join(AGENT_DIR, "down"), script = join(AGENT_DIR, "stalling.mjs");
+  rmSync(down, { force: true });
+  writeFileSync(script, `import { existsSync } from "node:fs"; if (existsSync(${JSON.stringify(down)})) setInterval(() => {}, 1000); else await import(${JSON.stringify(fixture)});`);
+  return { server: { command: process.execPath, args: [script] }, stall: () => writeFileSync(down, "") };
+}
+
+test("closing stops a server that is still connecting, and one a call is connecting again, instead of waiting for them", async () => {
+  const { server, stall } = stallingServer();
+  write("mcp.json", { mcpServers: { stalling: server } });
+  const closed = async () => { const started = Date.now(); await closeWorkerMcp(); return Date.now() - started; };
+  try {
+    const echo = (await workerMcpReady(AGENT_DIR)).tools[0] as any;
+    await assert.rejects(echo.execute({ text: "die" }, {}, {}));
+    stall();
+    const call = assert.rejects(echo.execute({ text: "again" }, {}, {}), /stalling is closed/);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(await closed() < 10_000, "a reconnect");
+    await call;
+    assert.deepEqual((await workerMcp(AGENT_DIR)).connecting, ["stalling"]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(await closed() < 10_000, "a first connect");
+  } finally { await closeWorkerMcp(); }
+});
