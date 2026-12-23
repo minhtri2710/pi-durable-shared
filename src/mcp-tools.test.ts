@@ -782,3 +782,17 @@ test("a user mcp.json that cannot be read is reported and leaves the servers in 
     assert.deepEqual((await workerMcpReady(AGENT_DIR)).links, [], "a file that can be read and names no server closes them");
   } finally { await closeWorkerMcp(); }
 });
+
+test("an invalid project entry is reported and leaves the user's server of the same name", async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-"))), server = { command: process.execPath, args: [fixture] };
+  write("mcp.json", { mcpServers: { replaced: server, switched: server } });
+  mkdirSync(join(project, ".pi"));
+  writeFileSync(join(project, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { replaced: { command: process.execPath, args: "x" }, switched: { exposure: "everyone" } } }));
+  try {
+    holdWorkerMcp("invalid-project", project);
+    const { served, errors } = await workerMcpReady(AGENT_DIR);
+    assert.deepEqual(served.map((item) => item.name), ["replaced", "switched"]);
+    assert.equal(errors.length, 2);
+    for (const error of errors) assert.ok(error.startsWith(join(project, ".pi", "mcp.json")), error);
+  } finally { await releaseWorkerMcp("invalid-project"); rmSync(project, { recursive: true, force: true }); }
+});

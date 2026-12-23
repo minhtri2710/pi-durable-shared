@@ -211,7 +211,18 @@ export async function saveToTempFile(data: string | Uint8Array, extension: strin
 /** What an entry of the project's file without a server of its own may change of the user-level one, as Pi's OVERRIDE_KEYS. */
 const OVERRIDE_KEYS = ["enabled", "exposure", "toolExposure"];
 type Definition = { entry: unknown; project?: string };
-/** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or, without a command or url, change its switches. As Pi's loadMcpConfig merges them. */
+/** One entry as Pi validates it, or `off` when workers do not use it: that is decided first, so a switched-off entry never yields an error. */
+function checkEntry(name: string, entry: unknown): { kind: "off" } | { kind: "invalid"; error: string } | { kind: "stdio" | "http"; config: object } {
+  if (isRecord(entry)) {
+    if (entry.workers !== undefined && typeof entry.workers !== "boolean") return { kind: "invalid", error: `${name}: workers must be true or false` };
+    if (entry.enabled === false || entry.workers === false) return { kind: "off" };
+  }
+  const checked = validateMcpServerConfig(name, isRecord(entry) ? resolveExposureAliases(entry) : entry, { checkMetadataDocumentCallback });
+  if (checked.kind === "invalid") return checked;
+  const fieldError = checkPiFields(checked.kind, checked.config as never);
+  return fieldError ? { kind: "invalid", error: `server "${name}": ${fieldError}` } : checked;
+}
+/** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or, without a command or url, change its switches; an invalid one is reported and changes nothing. As Pi's loadMcpConfig merges them. */
 function definedServers(agentDir: string, project: string | undefined, errors: string[]): Map<string, Definition> {
   const serversOf = (file: string) => {
     const servers = readJsonObject(file)?.mcpServers ?? {};
@@ -225,39 +236,31 @@ function definedServers(agentDir: string, project: string | undefined, errors: s
   // A broken project file leaves the user's own servers in use.
   try { own = serversOf(file); } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); return defined; }
   for (const [name, entry] of Object.entries(own)) {
+    const define = (definition: Definition) => {
+      const checked = checkEntry(name, definition.entry);
+      if (checked.kind === "invalid") errors.push(`${file}: ${checked.error}`); else defined.set(name, definition);
+    };
     if (isRecord(entry) && isMcpServerOverride(entry)) {
       const base = defined.get(name), extra = Object.keys(entry).filter((key) => !OVERRIDE_KEYS.includes(key));
       if (!isRecord(base?.entry)) errors.push(`${file}: server "${name}" needs "command" or "url", or a user-level server to override`);
       else if (extra.length) errors.push(`${file}: server "${name}": an override can only set ${OVERRIDE_KEYS.join(", ")}`);
-      else defined.set(name, { ...base, entry: { ...base.entry, ...entry } });
+      else define({ ...base, entry: { ...base.entry, ...entry } });
     } else if (isRecord(entry) && entry.auth !== undefined) errors.push(`${file}: server "${name}": auth is only allowed in the user-level mcp.json`);
-    else defined.set(name, { entry, project });
+    else define({ entry, project });
   }
   return defined;
 }
 
-/** The servers workers use: every server `definedServers` finds, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). Those are skipped before validation, so a switched-off entry never yields an error. An invalid active one is reported in `errors`. */
+/** The servers workers use: every server `definedServers` finds, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). An invalid active one is reported in `errors`. */
 function selectedServers(agentDir: string, project: string | undefined, errors: string[]) {
   const defined = definedServers(agentDir, project, errors);
   const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; project?: string; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
   for (const [name, { entry, project: from }] of defined) {
-    if (entry && typeof entry === "object") {
-      const { enabled, workers } = entry as { enabled?: unknown; workers?: unknown };
-      if (workers !== undefined && typeof workers !== "boolean") {
-        errors.push(`${name}: workers must be true or false`);
-        continue;
-      }
-      if (enabled === false || workers === false) continue;
-    }
-    const checked = validateMcpServerConfig(name, isRecord(entry) ? resolveExposureAliases(entry) : entry, { checkMetadataDocumentCallback });
+    const checked = checkEntry(name, entry);
+    if (checked.kind === "off") continue;
     if (checked.kind === "invalid") {
       errors.push(checked.error);
-      continue;
-    }
-    const fieldError = checkPiFields(checked.kind, checked.config as never);
-    if (fieldError) {
-      errors.push(`server "${name}": ${fieldError}`);
       continue;
     }
     const ns = mcpNamespace(name);

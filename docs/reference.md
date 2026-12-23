@@ -158,7 +158,7 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 
 **`mcp-tools`** connects workers to the servers in the agent folder's `mcp.json` and, in a project the user trusts, the project's `.pi/mcp.json`, separately from Pi's own connections.
 
-- `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. A project entry replaces the user's server of the same name; one without `command` or `url` only changes its `enabled`, `exposure` or `toolExposure`. `holdWorkers` says which project is in use.
+- `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. A project entry replaces the user's server of the same name; one without `command` or `url` only changes its `enabled`, `exposure` or `toolExposure`. An invalid project entry is reported and changes nothing. `holdWorkers` says which project is in use.
 - `workerMcp(agentDir)` returns the servers as they are now. `workerMcpReady(agentDir)` waits until each has connected or failed.
 - An `mcp.json` in the agent folder that cannot be read, such as one half saved, is reported in `errors` and leaves the servers in use connected.
 - One failing server does not stop the others. Its reason is in `errors`, and it can be tried again after 30 seconds.
