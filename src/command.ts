@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
+import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 
 export type Exec = { code: number; output: string; stderr?: string; timedOut: boolean };
 const TAIL = 4000;
+/** How long after a kill the output may stay open: a process that left the group still holds it, and would hold the caller. */
+const KILL_GRACE_MS = 1_000;
 
 /**
- * Runs `command args` in `cwd` without a shell, as its own process group so an abort or timeout kills everything it
- * started. Resolves with the exit code (128 + signal when killed) and the last few KB of combined output, or with up to
+ * Runs `command args` in `cwd` without a shell, as its own process group, which an abort or timeout kills; a process
+ * that left the group is not reached, but no longer waited for. Resolves with the exit code (128 + signal when killed) and the last few KB of combined output, or with up to
  * `maxBytes` of stdout from its start when given (a caller that needs all of it, such as a patch, sees a longer one as over)
  * while still keeping the last few KB of stderr separately in `stderr`.
  */
@@ -28,7 +31,12 @@ export function run(command: string, args: string[], options: { cwd: string; sig
       child.stdout.on("data", (chunk: Buffer) => appendHead(outDecoder.write(chunk)));
       child.stderr.on("data", (chunk: Buffer) => appendErr(errDecoder.write(chunk)));
     }
-    const kill = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const kill = () => {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch {}
+      // "close" waits for every holder of the pipes; without them it follows the exit.
+      grace ??= setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, KILL_GRACE_MS);
+    };
     const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs);
     timer.unref?.();
     const onAbort = () => kill();
@@ -36,6 +44,7 @@ export function run(command: string, args: string[], options: { cwd: string; sig
     child.on("error", (error) => { clearTimeout(timer); options.signal?.removeEventListener("abort", onAbort); reject(error); });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      clearTimeout(grace);
       options.signal?.removeEventListener("abort", onAbort);
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
       if (max === undefined) {
@@ -47,7 +56,7 @@ export function run(command: string, args: string[], options: { cwd: string; sig
         appendHead(outDecoder.end());
         appendErr(errDecoder.end());
       }
-      resolve({ code: code ?? (signal ? 128 + (({ SIGKILL: 9, SIGTERM: 15 } as Record<string, number>)[signal] ?? 1) : 1), output, stderr, timedOut });
+      resolve({ code: code ?? (signal ? 128 + constants.signals[signal] : 1), output, stderr, timedOut });
     });
   });
 }

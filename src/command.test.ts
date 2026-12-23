@@ -28,3 +28,16 @@ test("run with maxBytes keeps stdout clean and captures a bounded stderr tail se
   assert.equal(result.stderr?.length, 4000);
   assert.match(result.stderr!, /ERR_TAIL$/);
 });
+
+test("a timeout ends the run although a process that left the group holds the output", async () => {
+  const script = 'const child = require("node:child_process").spawn("sleep", ["15"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }); child.unref(); console.log(child.pid);';
+  const started = Date.now();
+  const timed = await run(process.execPath, ["-e", script], { cwd: process.cwd(), timeoutMs: 1_000 });
+  process.kill(Number(timed.output));
+  assert.equal(timed.timedOut, true);
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test("a program ended by a signal resolves with 128 + that signal", async () => {
+  assert.equal((await run("/bin/sh", ["-c", "kill -SEGV $$"], { cwd: process.cwd(), timeoutMs: 5_000 })).code, 139);
+});
