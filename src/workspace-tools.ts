@@ -1,6 +1,16 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import type { BashOperations, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type {
+  BashOperations,
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  ToolDefinition
+} from "@earendil-works/pi-coding-agent";
 import type { Sandbox } from "./sandbox.ts";
 import { readPaths, writtenPath } from "./tool-paths.ts";
 
@@ -47,7 +57,14 @@ export type PiToolBuilders = {
   createEditToolDefinition: typeof createEditToolDefinition;
   createWriteToolDefinition: typeof createWriteToolDefinition;
 };
-const BUILDERS = { read: "createReadToolDefinition", grep: "createGrepToolDefinition", find: "createFindToolDefinition", ls: "createLsToolDefinition", edit: "createEditToolDefinition", write: "createWriteToolDefinition" } as const satisfies Record<string, keyof PiToolBuilders>;
+const BUILDERS = {
+  read: "createReadToolDefinition",
+  grep: "createGrepToolDefinition",
+  find: "createFindToolDefinition",
+  ls: "createLsToolDefinition",
+  edit: "createEditToolDefinition",
+  write: "createWriteToolDefinition"
+} as const satisfies Record<string, keyof PiToolBuilders>;
 /** The file tools {@link confinedTool} confines; it also takes `bash`. */
 export const FILE_TOOLS: readonly string[] = Object.keys(BUILDERS);
 

@@ -31,7 +31,19 @@ const GUEST_MARKER = "PI_SANDBOX_GUEST";
  * stalled Gondolin 0.14.0's user-space network until fetches timed out ("Exit handler never called"; 3 of 6 installs
  * failed, none of 6 with these settings). Remove once installs pass without them; not tried on 0.15.0.
  */
-const ENV = { HOME: "/scratch/home", TMPDIR: "/tmp", npm_config_cache: "/tmp/npm-cache", npm_config_maxsockets: "4", npm_config_fetch_retries: "5", npm_config_fetch_retry_mintimeout: "20000", npm_config_fetch_retry_maxtimeout: "120000", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*", [GUEST_MARKER]: "1" };
+const ENV = {
+  HOME: "/scratch/home",
+  TMPDIR: "/tmp",
+  npm_config_cache: "/tmp/npm-cache",
+  npm_config_maxsockets: "4",
+  npm_config_fetch_retries: "5",
+  npm_config_fetch_retry_mintimeout: "20000",
+  npm_config_fetch_retry_maxtimeout: "120000",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "safe.directory",
+  GIT_CONFIG_VALUE_0: "*",
+  [GUEST_MARKER]: "1"
+};
 
 /**
  * A task's files on the host: `work` the checkout the agent edits, `gitDir` its repository metadata kept outside
@@ -75,7 +87,13 @@ function guestImage() {
       try {
         const draft = join(temp, "root.raw");
         await copyFile(loadGuestAssets(image.assetDir).rootfsPath, draft, constants.COPYFILE_FICLONE);
-        const vm = await VM.create({ sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" }, httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks, allowWebSockets: false, vfs: {}, sessionLabel: "pi-durable-shared image" });
+        const vm = await VM.create({
+          sandbox: { vmm: "krun", imagePath: image.assetDir, rootDiskPath: draft, rootDiskFormat: "raw" },
+          httpHooks: createHttpHooks({ allowedHosts: ["dl-cdn.alpinelinux.org"] }).httpHooks,
+          allowWebSockets: false,
+          vfs: {},
+          sessionLabel: "pi-durable-shared image"
+        });
         try {
           const result = await vm.exec(["/bin/sh", "-c", `apk add --no-cache ${PACKAGES.join(" ")} && sync`]);
           if (result.exitCode !== 0) throw new Error(`adding ${PACKAGES.join(", ")} to the guest image failed: ${result.stderr.slice(-500)}`);
@@ -113,7 +131,9 @@ export async function* readLines(stream: AsyncIterable<Buffer | string>, maxByte
   if (size) yield take();
 }
 
-/** `mounts` are more host directories the guest sees, by guest path, read-only and without their `.git`, `.npmrc`, `.env` and `.envrc` files. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with little free space. */
+/** `mounts` are more host directories the guest sees, by guest path, read-only and without their `.git`, `.npmrc`,
+ * `.env` and `.envrc` files. `machine` replaces the guest's defaults: 1 GiB of memory, 2 CPUs and a root disk with
+ * little free space. */
 export type SandboxOptions = { network: boolean; mounts?: Record<string, string>; machine?: { memory?: string; cpus?: number; disk?: string } };
 /** A program `Sandbox.start` runs: `write` feeds its stdin and fails once it has ended, `lines` is its stdout (see {@link readLines}), and `ended` its exit code with the end of its stderr. */
 export type GuestProcess = { write: (text: string) => Promise<void>; lines: AsyncIterable<string>; ended: Promise<{ code: number; stderr: string }> };
@@ -197,7 +217,12 @@ export class Sandbox {
       await copyFile(disk, root, constants.COPYFILE_FICLONE);
       const { memory, cpus, disk: size } = this.options.machine ?? {};
       const machine: VMOptions = { ...(memory ? { memory } : {}), ...(cpus ? { cpus } : {}), ...(size ? { rootfs: { size } } : {}) };
-      const extra = Object.fromEntries(Object.entries(this.options.mounts ?? {}).map(([path, dir]) => [path, new ReadonlyProvider(new ShadowProvider(new RealFSProvider(dir), { shouldShadow: ({ path: file }) => PRIVATE.test(file), denySymlinkBypass: false }))]));
+      const extra = Object.fromEntries(
+        Object.entries(this.options.mounts ?? {}).map(([path, dir]) => [
+          path,
+          new ReadonlyProvider(
+            new ShadowProvider(new RealFSProvider(dir), { shouldShadow: ({ path: file }) => PRIVATE.test(file), denySymlinkBypass: false }))
+        ]));
       return await VM.create({
         ...machine,
         sandbox: { vmm: "krun", imagePath, rootDiskPath: root, rootDiskFormat: "raw", rootDiskDeleteOnClose: true },

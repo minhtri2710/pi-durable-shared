@@ -22,7 +22,17 @@ export function estimateTextTokens(text: string): number {
 
 function messageTokens(message: Message): number {
   if (message.role === "system") return estimateTextTokens(getSystemMessageText(message)) + toolTokens(message.toolsAdded) + toolTokens(message.toolsRemoved);
-  if (message.role === "assistant") return charTokens(message.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : block.type === "thinking" ? block.thinking.length : block.name.length + json(block.arguments).length), 0));
+  if (message.role === "assistant")
+    return charTokens(
+      message.content.reduce((
+        sum, block) =>
+          sum +
+          (block.type === "text"
+            ? block.text.length
+            : block.type === "thinking"
+              ? block.thinking.length
+              : block.name.length + json(block.arguments).length),
+        0));
   if (typeof message.content === "string") return estimateTextTokens(message.content);
   return charTokens(message.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : IMAGE_CHARS), 0));
 }

@@ -7,7 +7,10 @@ import { projectRules } from "./project-rules.ts";
 import { codemodeAgent, type WorkerCodemode } from "./worker-codemode.ts";
 
 /** The rule every worker is given about the task it is handed: it says what is wanted, not the only way to do it. */
-export const JUDGMENT = "Use your own judgment: the instructions say what is wanted, not the only way to do it. When you see a better approach or a flaw in them, push back with evidence and take the better route, reporting why; ask first only before changing the goal or scope.";
+export const JUDGMENT =
+  "Use your own judgment: the instructions say what is wanted, not the only way to do it. When you see a better" +
+    " approach or a flaw in them, push back with evidence and take the better route, reporting why; ask first only" +
+    " before changing the goal or scope.";
 /** The rule every worker is given about tests. */
 export const NO_WEAKENING = "Never weaken, skip, comment out or delete a test or its assertions to make a check pass; fix the code, or report the test as wrong with evidence and let its owner decide.";
 
@@ -28,7 +31,10 @@ export function orderWorkerInstructions(parts: { rules?: string; shared?: string
 /** Prompt section: the code mode hint, rendered only while the worker's request offers that tool. `key` names the host (`swarm_codemode`). */
 export const codemodeSection = (key: string) => ({
   key,
-  render: (input: { agent: { tools: readonly { name: string }[]; callable?: readonly { name: string }[] } }) => [...input.agent.tools, ...(input.agent.callable ?? [])].some((tool) => tool.name === "codemode") ? "Run independent commands in parallel in one codemode script (Promise.allSettled)." : undefined,
+  render: (input: { agent: { tools: readonly { name: string }[]; callable?: readonly { name: string }[] } }) =>
+    [...input.agent.tools, ...(input.agent.callable ?? [])].some((tool) => tool.name === "codemode")
+      ? "Run independent commands in parallel in one codemode script (Promise.allSettled)."
+      : undefined,
 });
 
 /** The text parts of a message's content, joined. */

@@ -139,7 +139,25 @@ type AuthResolver = (provider: string) => Promise<string | undefined>;
 // `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
 // `project`: the trusted project whose `.pi/mcp.json` is read too, set by the session that held the set last: Pi runs one session at a time.
 // `listeners`: called after every change, by key, so a module loaded again replaces its own.
-const shared = processState(WORKER_MCP_NAME, () => ({} as { entries?: Map<string, Entry>; configErrors?: string[]; checkedAt?: number; configStamp?: string; authStamp?: string; view?: Promise<Connected>; current?: Connected; holders?: Set<string>; readOnly?: ReadonlySet<string>; authResolver?: AuthResolver; stale?: boolean; listeners?: Map<string, () => void>; project?: string; projectStamp?: string }));
+const shared = processState(
+  WORKER_MCP_NAME, (
+  ) =>
+    ({} as {
+      entries?: Map<string, Entry>;
+      configErrors?: string[];
+      checkedAt?: number;
+      configStamp?: string;
+      authStamp?: string;
+      view?: Promise<Connected>;
+      current?: Connected;
+      holders?: Set<string>;
+      readOnly?: ReadonlySet<string>;
+      authResolver?: AuthResolver;
+      stale?: boolean;
+      listeners?: Map<string, () => void>;
+      project?: string;
+      projectStamp?: string
+    }));
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
@@ -222,7 +240,9 @@ function checkEntry(name: string, entry: unknown): { kind: "off" } | { kind: "in
   const fieldError = checkPiFields(checked.kind, checked.config as never);
   return fieldError ? { kind: "invalid", error: `server "${name}": ${fieldError}` } : checked;
 }
-/** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or, without a command or url, change its switches; an invalid one is reported and changes nothing. As Pi's loadMcpConfig merges them. */
+/** Every server defined: the user-level ones, then the trusted project's, which replace one of the same name or,
+ * without a command or url, change its switches; an invalid one is reported and changes nothing. As Pi's
+ * loadMcpConfig merges them. */
 function definedServers(agentDir: string, project: string | undefined, errors: string[]): Map<string, Definition> {
   const serversOf = (file: string) => {
     const servers = readJsonObject(file)?.mcpServers ?? {};
@@ -592,7 +612,16 @@ export function invalidateWorkerMcp() {
 /** Closes the connections, and stops those still connecting and waits for them to close; the next `workerMcp` connects again. */
 export async function closeWorkerMcp() {
   const entries = shared.entries;
-  shared.entries = undefined; shared.view = undefined; shared.current = undefined; shared.configErrors = undefined; shared.configStamp = undefined; shared.project = undefined; shared.projectStamp = undefined; shared.authStamp = undefined; shared.readOnly = undefined; shared.stale = false;
+  shared.entries = undefined;
+  shared.view = undefined;
+  shared.current = undefined;
+  shared.configErrors = undefined;
+  shared.configStamp = undefined;
+  shared.project = undefined;
+  shared.projectStamp = undefined;
+  shared.authStamp = undefined;
+  shared.readOnly = undefined;
+  shared.stale = false;
   await Promise.all([...entries?.values() ?? []].map((entry) => { if (entry.link) return closeLink(entry.link); entry.stop?.(); return entry.settled; }));
 }
 /** Marks `holder` (a package's session) as using the connections; called before each use, as it costs nothing. `project`: the session's directory when the user trusts it, whose `.pi/mcp.json` is then read too. */

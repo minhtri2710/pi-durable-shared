@@ -117,8 +117,29 @@ export const searchTools = (agentDir: string) => defineExtension({
   tools: [
     defineTool({
       name: "grep", description: "Search file contents with ripgrep (smart case, git-aware). Returns path:line:text.", replay: "safe",
-      parameters: Type.Object({ pattern: Type.String({ description: "Regex, or literal text with fixed: true" }), path: Type.Optional(Type.String()), glob: Type.Optional(Type.String({ description: "Include glob, e.g. *.ts" })), fixed: Type.Optional(Type.Boolean()) }),
-      execute: (args, api, context) => search([binary(agentDir, ["rg"]), "-n", "--with-filename", "--smart-case", ...(args.fixed ? ["-F"] : []), ...(args.glob ? ["-g", args.glob] : []), "-e", args.pattern, "--", args.path?.trim() || "."], 1, api, context),
+      parameters: Type.Object({
+        pattern: Type.String({ description: "Regex, or literal text with fixed: true" }),
+        path: Type.Optional(Type.String()),
+        glob: Type.Optional(Type.String({ description: "Include glob, e.g. *.ts" })),
+        fixed: Type.Optional(Type.Boolean())
+      }),
+      execute: (args, api, context) =>
+        search(
+          [
+            binary(agentDir, ["rg"]),
+            "-n",
+            "--with-filename",
+            "--smart-case",
+            ...(args.fixed ? ["-F"] : []),
+            ...(args.glob ? ["-g", args.glob] : []),
+            "-e",
+            args.pattern,
+            "--",
+            args.path?.trim() || "."
+          ],
+          1,
+          api,
+          context),
     }),
     defineTool({
       name: "find", description: "Find files by name with fd (regex on the file name, git-aware).", replay: "safe",

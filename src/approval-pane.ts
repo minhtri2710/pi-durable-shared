@@ -146,7 +146,19 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
     let viewport = 1, tooSmall = false;
     const act = (label: string, run: () => Promise<string | void>) => {
       note = `${label}...`;
-      void run().then((result) => { note = result ? `${label}: ${result}` : label; }, (error) => { note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`; }).finally(() => { if (closed) return; reload(); tui.requestRender(); });
+      void run()
+        .then((
+          result) => {
+            note = result ? `${label}: ${result}` : label;
+          },
+          (error) => {
+            note = `${label} failed: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        ).finally(() => {
+          if (closed) return;
+          reload();
+          tui.requestRender();
+        });
     };
     const control: PaneControl = { follow: () => { tail = spec.followTail ?? false; }, top: () => { scroll = 0; } };
     return {
@@ -164,9 +176,24 @@ export async function openApprovalPane<V, R extends PaneRow>(ctx: ExtensionConte
         if (note) bottom.push(row(theme.fg("dim", replaceControlCharacters(note))));
         if (next && spec.decide) bottom.push(row(theme.fg("warning", `${spec.host}:${next.taskId} waits: ${replaceControlCharacters(next.command.replace(/\s+/g, " "))}`)));
         // Wrapped, not cut: a narrow pane must still show every key it accepts.
-        const hint = asking ? theme.fg("warning", `Allow ${spec.host}:${next.taskId}? The whole command is above: ${keys(keybindings, "tui.select.pageDown")} to its end, then y allows · any other key goes back`) : confirming && confirming === current?.id
+        const hint = asking
+          ? theme.fg(
+              "warning",
+              `Allow ${spec.host}:${next.taskId}? The whole command is above: ${keys(keybindings, "tui.select.pageDown")} to its end, then y allows · any other key goes back`
+          ) : confirming && confirming === current?.id
           ? theme.fg("warning", spec.stop.confirm(current))
-          : theme.fg("dim", [`${keys(keybindings, "tui.select.up")}/${keys(keybindings, "tui.select.down")} ${spec.noun}`, `${keys(keybindings, "tui.select.pageUp")}/${keys(keybindings, "tui.select.pageDown")} scroll`, ...spec.hints?.() ?? [], next && spec.decide ? "a/d allow/deny" : "", current?.active ? `x ${spec.stop.label}` : "", `${keys(keybindings, "tui.select.cancel")} close`].filter(Boolean).join(" · "));
+          : theme.fg(
+                "dim",
+                [
+                  `${keys(keybindings, "tui.select.up")}/${keys(keybindings, "tui.select.down")} ${spec.noun}`,
+                  `${keys(keybindings, "tui.select.pageUp")}/${keys(keybindings, "tui.select.pageDown")} scroll`,
+                  ...spec.hints?.() ?? [],
+                  next && spec.decide ? "a/d allow/deny" : "",
+                  current?.active ? `x ${spec.stop.label}` : "",
+                  `${keys(keybindings, "tui.select.cancel")} close`
+                ]
+                  .filter(Boolean)
+                  .join(" · "));
         bottom.push(...wrapTextWithAnsi(hint, inner).map(row));
         bottom.push(frame.bottom());
         // Overlays render their component directly, outside the layout pass that clips a ScrollView, so the body is

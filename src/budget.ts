@@ -47,7 +47,24 @@ export function capRequest(model: Model<Api>, context: { messages: readonly Mess
 
 /** An assistant message that ends a request refused for budget, without sending it. */
 export function refusal(model: Model<Api>, reason: string): AssistantMessage {
-  return { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "error", errorMessage: reason, timestamp: Date.now() };
+  return {
+    role: "assistant",
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    },
+    stopReason: "error",
+    errorMessage: reason,
+    timestamp: Date.now()
+  };
 }
 
 type Stream = (model: Model<Api>, context: any, options?: SimpleStreamOptions) => any;

@@ -184,7 +184,13 @@ export function isTransientModelError(reason: string, detail?: JsonValue) {
  * none is left. With `anyLevel`, the other levels follow once those have none: harder ones first, then easier, the nearest
  * first. `onSkip` hears of each model passed over, except those tried, and why.
  */
-export function fallbackModel(levels: Readonly<LevelsConfig>, registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, current: Readonly<{ provider: string; modelId: string }>, attempted: readonly string[], options?: { anyLevel?: boolean; skip?: (entry: LevelEntry) => string | undefined; onSkip?: (model: string, reason: string) => void }): ResolvedLevel | undefined {
+export function fallbackModel(
+  levels: Readonly<LevelsConfig>,
+  registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">,
+  current: Readonly<{ provider: string; modelId: string }>,
+  attempted: readonly string[],
+  options?: { anyLevel?: boolean; skip?: (entry: LevelEntry) => string | undefined; onSkip?: (model: string, reason: string) => void }
+): ResolvedLevel | undefined {
   const spec = `${current.provider}/${current.modelId}`;
   const own = TASK_LEVELS.filter((level) => levels[level]?.some((item) => item.model === spec));
   if (!own.length) return undefined;
@@ -233,6 +239,8 @@ export function formatLevelsPrompt(levels: LevelsConfig): string | undefined {
   return lines.length ? [
     "Task difficulty levels (pass level to a delegation tool to use the least busy available model of that level, or pick one of its models yourself; unset levels use the default):",
     ...lines,
-    "Pick the lowest level that fits: easy for lookups, reading and mechanical edits; medium for a bounded change with clear checks; hard for design, refactors across modules and hard debugging. A worker starts without this session's context and loads it again, so work this session already holds the context for is cheaper done here.",
+    "Pick the lowest level that fits: easy for lookups, reading and mechanical edits; medium for a bounded change" +
+      " with clear checks; hard for design, refactors across modules and hard debugging. A worker starts without this" +
+      " session's context and loads it again, so work this session already holds the context for is cheaper done here.",
   ].join("\n") : undefined;
 }

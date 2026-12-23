@@ -2,7 +2,22 @@ import { access } from "node:fs/promises";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { JsonRepresentation, JsonValue } from "@earendil-works/chord/json";
 import { createModels, createProvider, type Api, type AssistantMessageEventStream, type Model, type MutableModels, type ProviderStreams, type Usage } from "@earendil-works/pi-ai";
-import { CompactionTask, defineDoc, defineExtension, GenerationTask, Harness, hook, createRegistry, ProviderDoc, type Extension, type Harness as DurableHarness, type HookApi, type Registry, type Report, type ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  CompactionTask,
+  defineDoc,
+  defineExtension,
+  GenerationTask,
+  Harness,
+  hook,
+  createRegistry,
+  ProviderDoc,
+  type Extension,
+  type Harness as DurableHarness,
+  type HookApi,
+  type Registry,
+  type Report,
+  type ToolRegistration
+} from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { createCodingTools } from "@earendil-works/pi-durable/tools";
@@ -113,7 +128,9 @@ function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegis
   };
 }
 
-/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with pi-durable 1.11.0's lightweight WASM image processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the description `readDescription` gives. */
+/** Built-in coding tools (`read`, `write`, `edit`, `bash`) with pi-durable 1.11.0's lightweight WASM image
+ * processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the
+ * description `readDescription` gives. */
 export async function workerCodingTools(): Promise<Extension<ToolRegistration>> {
   // A failed build is not kept: the next call tries again.
   return codingTools.built ??= createNodePiImages()
@@ -280,7 +297,12 @@ export function syncWorkerMcpExtensions(registry: Registry, extensions: readonly
 onWorkerMcpChange("pi-durable-shared.runtimes", () => { for (const runtime of runtimes().values()) syncWorkerMcpExtensions(runtime.registry, []); });
 
 /** `options` apply when the runtime is created; a runtime already open keeps the settings it was opened with. */
-export async function getDurableRuntime(ctx: ExtensionContext, namespace: string, extensions: readonly Extension<ToolRegistration>[] = [], options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void } = {}): Promise<DurableRuntime> {
+export async function getDurableRuntime(
+  ctx: ExtensionContext,
+  namespace: string,
+  extensions: readonly Extension<ToolRegistration>[] = [],
+  options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void } = {}
+): Promise<DurableRuntime> {
   // Read once: a ctx goes stale after /reload, and the resolver outlives this call.
   const { modelRegistry } = ctx;
   if (typeof modelRegistry?.getApiKeyForProvider === "function") {
@@ -311,7 +333,14 @@ export async function getDurableRuntime(ctx: ExtensionContext, namespace: string
   return cached;
 }
 
-async function createDurableRuntime(ctx: ExtensionContext, namespace: string, sessionId: string, path: string, extensions: readonly Extension<ToolRegistration>[], options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void }): Promise<CachedRuntime> {
+async function createDurableRuntime(
+  ctx: ExtensionContext,
+  namespace: string,
+  sessionId: string,
+  path: string,
+  extensions: readonly Extension<ToolRegistration>[],
+  options: { afterFailedRun?: "continue"; onReport?: (report: Report) => void }
+): Promise<CachedRuntime> {
   let store: SessionStore | undefined;
   let harness: DurableHarness | undefined;
   let telemetry: SessionTelemetry | undefined;
@@ -325,7 +354,17 @@ async function createDurableRuntime(ctx: ExtensionContext, namespace: string, se
     const { onReport, ...settings } = options;
     // Read once: the env callback outlives this call, and a ctx goes stale after /reload.
     const defaultCwd = ctx.cwd;
-    harness = await Harness.open(store.storage, { models: () => models, registry, env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? defaultCwd }), onReport: onReport ?? defaultReport, settings: { restartLimit: 3, ...settings }, ...(telemetry ? { telemetry: telemetry.telemetry } : {}) }, BACKGROUND_CONTEXT);
+    harness = await Harness.open(
+      store.storage,
+      {
+        models: () => models,
+        registry,
+        env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? defaultCwd }),
+        onReport: onReport ?? defaultReport,
+        settings: { restartLimit: 3, ...settings },
+        ...(telemetry ? { telemetry: telemetry.telemetry } : {})
+      },
+      BACKGROUND_CONTEXT);
     const runtime = { harness, registry, models, sessionId, releaseLock: store.releaseLock, persistent: store.persistent, telemetry, settling: new Set<string | number>() };
     runtimes().set(path, runtime);
     harness.resume();
