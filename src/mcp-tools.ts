@@ -118,7 +118,7 @@ export function labelMcpError(message: string, error: unknown = message): string
   return label ? `[${label}] ${message}` : message;
 }
 
-/** A server that failed is connected again by a call this long after it, as is a configuration that had errors. */
+/** Failed servers are connected again by a call this long after the latest failure, as is a configuration that had errors. */
 const RETRY_MS = 30_000;
 /** `stop` ends the attempt to connect that is running, if one is. */
 type Link = { client: McpClient; authProvider?: McpAuthProvider; dead: boolean; shutdown: boolean; reconnecting?: Promise<McpClient>; stop?: () => void };
@@ -551,20 +551,20 @@ function reconcile(agentDir: string) {
  * The worker MCP servers as they stand now, without waiting for one still connecting. `agentDir` is Pi's `getAgentDir()`,
  * passed by the extension so this package never loads a copy of pi-coding-agent of its own. The first call starts
  * connecting every server of `<agentDir>/mcp.json` and of the project `holdWorkerMcp` named, once per process; a call after
- * `invalidateWorkerMcp()`, after either file or the project changes, after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after a server failed or the
- * configuration had errors, reads mcp.json again and connects what changed and what failed.
+ * `invalidateWorkerMcp()`, after either file or the project changes, after `mcp-auth.json` changes while a server is failed, or `RETRY_MS` after the latest failure of a server or the
+ * last read of a configuration with errors, reads mcp.json again and connects what changed and what failed.
  */
 export function workerMcp(agentDir: string): Promise<Connected> {
-  const due = (at: number | undefined) => Date.now() - (at ?? 0) >= RETRY_MS;
   const values = [...shared.entries?.values() ?? []];
-  const hasFailed = values.some((entry) => entry.status === "failed");
-  const retry = values.some((entry) => entry.status === "failed" && due(entry.at)) || (shared.configErrors?.length && due(shared.checkedAt));
+  const failures = values.filter((entry) => entry.status === "failed").map((entry) => entry.at), hasFailed = failures.length > 0;
+  // From the latest failure: a retry starts every failed server, so one slow to fail would be started again as soon as it had.
+  const retry = (hasFailed || shared.configErrors?.length) && Date.now() - Math.max(shared.checkedAt ?? 0, ...failures) >= RETRY_MS;
   const configChanged = shared.view !== undefined && (fileStamp(mcpConfigFile(agentDir)) !== shared.configStamp || projectStampOf(shared.project) !== shared.projectStamp);
   const authChanged = shared.view !== undefined && hasFailed && fileStamp(mcpAuthFile(agentDir)) !== shared.authStamp;
   if (!shared.view || shared.stale || configChanged || authChanged || retry) reconcile(agentDir);
   return shared.view!;
 }
-/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. Waiting retries none; the next call does. Throws when they are closed meanwhile. */
+/** `workerMcp(agentDir)` once no server is connecting: each has connected or failed. Waiting retries none and reads no file again; the next call does when due. Throws when they are closed meanwhile. */
 export async function workerMcpReady(agentDir: string): Promise<Connected> {
   const opened = workerMcp(agentDir), { entries } = shared;
   let view = await opened;
