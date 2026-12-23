@@ -32,7 +32,8 @@ import { WORKER_MCP_NAME } from "./guards-host.ts";
 import { MCP_PREFIX } from "./worker-extensions.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
-const CONNECT_MS = 20_000;
+/** Pi's limit for a server that sets no `timeout`. */
+const DEFAULT_TIMEOUT_SECONDS = 60;
 const STDERR_TAIL_CHARS = 2_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
@@ -298,19 +299,19 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], s
   signal.throwIfAborted();
   const { config } = server;
   const { transport, authProvider } = buildTransport(server);
+  const timeoutMs = (config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
   const client = new McpClient({
     name: "pi-workers",
     version: "1.0.0",
     protocol: protocolOverride ?? config.protocol ?? "auto",
-    connectTimeoutMs: CONNECT_MS,
-    ...(config.timeout ? { requestTimeoutMs: config.timeout * 1000 } : {}),
+    requestTimeoutMs: timeoutMs,
   });
   let timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined;
   try {
     // The listing is part of connecting: a server that initializes and then stalls on tools/list would otherwise hold every caller.
     const tools = await Promise.race([
       client.connect(transport).then(() => client.serverCapabilities?.tools ? client.listTools() : []),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${CONNECT_MS / 1000}s`)), CONNECT_MS); timer.unref?.(); }),
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs / 1000}s`)), timeoutMs); timer.unref?.(); }),
       new Promise<never>((_resolve, reject) => { onAbort = () => reject(signal.reason); signal.addEventListener("abort", onAbort, { once: true }); }),
     ]);
     return { client, tools, authProvider };

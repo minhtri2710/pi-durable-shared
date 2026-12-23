@@ -161,6 +161,7 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 - `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. A project entry replaces the user's server of the same name; one without `command` or `url` only changes its `enabled`, `exposure` or `toolExposure`. `holdWorkers` says which project is in use.
 - `workerMcp(agentDir)` returns the servers as they are now. `workerMcpReady(agentDir)` waits until each has connected or failed.
 - One failing server does not stop the others. Its reason is in `errors`, and it can be tried again after 30 seconds.
+- A server has its `timeout` in seconds, 60 by default as in Pi, to connect and to answer each call.
 - A server that needs a sign-in uses the one made with `pi mcp login <name>`. Workers never open a browser.
 - `$NAME` and `${NAME}` in `env` and `headers` are read from the environment. A missing one fails the server.
 

@@ -753,3 +753,14 @@ test("closing stops a server that is still connecting, and one a call is connect
     assert.ok(await closed() < 10_000, "a first connect");
   } finally { await closeWorkerMcp(); }
 });
+
+test("a server gets its own timeout to connect", async () => {
+  const { server, stall } = stallingServer();
+  stall();
+  write("mcp.json", { mcpServers: { stalling: { ...server, timeout: 1 } } });
+  try {
+    const started = Date.now();
+    assert.equal((await workerMcpReady(AGENT_DIR)).errors.length, 1);
+    assert.ok(Date.now() - started < 10_000);
+  } finally { await closeWorkerMcp(); }
+});
