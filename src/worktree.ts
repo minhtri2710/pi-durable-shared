@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { run as runCommand } from "./command.ts";
 
@@ -64,6 +64,8 @@ export async function createWorktree(cwd: string, host: string, name: string, no
   const hadBranch = await git(top, "for-each-ref", "--ignore-case", "--format=%(refname)", `refs/heads/${branch}`) !== "";
   // Making the directory claims it: of two calls with one name only one does, and only that one cleans up. git takes an empty one.
   const claimed = await mkdir(path).then(() => true, (error) => { if (error.code === "EEXIST") return false; throw error; });
+  // git would take the empty directory another call just claimed, and that call would then remove this one's checkout.
+  if (!claimed && (await readdir(path)).length === 0) throw new Error(`worktree directory already exists, empty: ${path}`);
   const inTree = join(path, relative(top, here));
   try {
     await git(top, "worktree", "add", "-b", branch, path, "HEAD");

@@ -94,6 +94,9 @@ test("a creation that fails or is aborted after git made the checkout leaves nei
     assert.equal(made.length, 1);
     assert.equal(existsSync(join(made[0]!.path, "pkg", "a.txt")), true, "the call that lost does not remove the other's checkout");
     await made[0]!.undo();
+    mkdirSync(join(repo, ".pi", "worktrees", "swarm", "claimed"));
+    await assert.rejects(createWorktree(repo, "swarm", "claimed"), /already exists/);
+    assert.deepEqual(left(), [["claimed"], "", 1], "an empty directory is another call's claim, not one to check out into");
   } finally { git(repo, "config", "--unset", "core.hooksPath"); }
 });
 
