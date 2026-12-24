@@ -185,6 +185,8 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 - A server that needs a sign-in uses the one made with `pi mcp login <name>`. Workers never open a browser.
 - `$NAME` and `${NAME}` in `env` and `headers` are read from the environment. A missing one fails the server.
 
+Each package can carry its own copy of this one, and the copies share one set of connections. With 9.x and 10.x side by side, a copy that reads the servers again reopens those the other opened, because the two write different fingerprints, so a person can be asked again for a call already answered. A pi-guards that still reads the `readOnly` set of 9.x finds none after a 10.x copy has published, and asks. Update all packages together.
+
 A failed call starts with a label when the cause is known:
 
 | Label | What to do |

@@ -520,6 +520,13 @@ function start(entries: Map<string, Entry>, server: Server, namespaces: readonly
   });
 }
 
+/**
+ * The packages of one process can each carry their own copy of this module, over one state. A 9.x copy writes a
+ * `readOnly` set there, which pi-guards once ran tools unasked by; left as it is it would outlive the server it was
+ * true of, so it is dropped and such a reader asks. Remove once no 9.x copy is in use.
+ */
+const dropReadOnlySet = () => { delete (shared as { readOnly?: unknown }).readOnly; };
+
 /** Records the servers as they stand, ordered by name so the same worker selects the same extensions after a restart, and tells the listeners. */
 function publish() {
   const all = [...shared.entries?.values() ?? []].sort((a, b) => a.server.name.localeCompare(b.server.name));
@@ -535,6 +542,7 @@ function publish() {
   };
   shared.current = view;
   shared.view = Promise.resolve(view);
+  dropReadOnlySet();
   for (const listener of shared.listeners?.values() ?? []) {
     try { listener(); } catch (error) { console.error(`[pi-durable-shared] worker MCP listener: ${error instanceof Error ? error.message : String(error)}`); }
   }
@@ -622,6 +630,7 @@ export async function closeWorkerMcp() {
   shared.project = undefined;
   shared.projectStamp = undefined;
   shared.authStamp = undefined;
+  dropReadOnlySet();
   shared.stale = false;
   await Promise.all([...entries?.values() ?? []].map((entry) => { if (entry.link) return closeLink(entry.link); entry.stop?.(); return entry.settled; }));
 }

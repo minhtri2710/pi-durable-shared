@@ -349,6 +349,18 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
   assert.equal(publishedMcp().entries, undefined, "closed connections publish nothing");
 });
 
+test("a readOnly set a 9.x copy left in the shared state is gone after the next change and after closing", async () => {
+  write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
+  const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")];
+  try {
+    shared.readOnly = new Set(["mcp__fixture__echo"]);
+    await workerMcpReady(AGENT_DIR);
+    assert.equal(shared.readOnly, undefined);
+    shared.readOnly = new Set(["mcp__fixture__echo"]);
+  } finally { await closeWorkerMcp(); }
+  assert.equal(shared.readOnly, undefined);
+});
+
 test("a server's published fingerprint changes with its definition, and holds no secret", async () => {
   const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-")));
   const server = (secret: string) => ({ command: process.execPath, args: [fixture], env: { TOKEN: secret } });
