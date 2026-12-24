@@ -336,17 +336,37 @@ test("tools a server marks readOnlyHint are published for pi-guards and say they
   try {
     holdWorkerMcp("read-only", project);
     const { tools } = await workerMcpReady(AGENT_DIR);
-    assert.deepEqual([...publishedMcp().entries!].map(([name, { server, readOnly }]) => [name, server.project, readOnly]).sort(), [
-      ["own", project, ["mcp__own__echo"]],
-      ["reader", undefined, ["mcp__reader__echo"]],
-      ["replaced", project, ["mcp__replaced__echo"]],
-      ["switched", undefined, ["mcp__switched__echo"]],
-      ["writer", undefined, []],
+    assert.deepEqual([...publishedMcp().entries!].map(([name, { server, readOnly, extension }]) => [name, server.project, readOnly, extension.tools!.map((tool) => tool.name)]).sort(), [
+      ["own", project, ["mcp__own__echo"], ["mcp__own__echo"]],
+      ["reader", undefined, ["mcp__reader__echo"], ["mcp__reader__echo"]],
+      ["replaced", project, ["mcp__replaced__echo"], ["mcp__replaced__echo"]],
+      ["switched", undefined, ["mcp__switched__echo"], ["mcp__switched__echo"]],
+      ["writer", undefined, [], ["mcp__writer__echo"]],
     ]);
     assert.deepEqual(tools.filter((tool) => /runs without approval/.test(tool.description)).map((tool) => tool.name), ["mcp__reader__echo", "mcp__switched__echo"]);
     assert.deepEqual(tools.filter((tool) => /every call needs a person's approval/.test(tool.description)).map((tool) => tool.name), ["mcp__own__echo", "mcp__replaced__echo", "mcp__writer__echo"]);
   } finally { await releaseWorkerMcp("read-only"); rmSync(project, { recursive: true, force: true }); }
   assert.equal(publishedMcp().entries, undefined, "closed connections publish nothing");
+});
+
+test("a server's published fingerprint changes with its definition, and holds no secret", async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-")));
+  const server = (secret: string) => ({ command: process.execPath, args: [fixture], env: { TOKEN: secret } });
+  const fingerprint = async () => { await workerMcpReady(AGENT_DIR); return publishedMcp().entries!.get("same")!.server.fingerprint; };
+  try {
+    holdWorkerMcp("fingerprint");
+    write("mcp.json", { mcpServers: { same: server("first-secret") } });
+    const first = await fingerprint();
+    assert.match(first, /^[0-9a-f]{64}$/);
+    write("mcp.json", { mcpServers: { same: server("second-secret") } });
+    assert.notEqual(await fingerprint(), first, "another definition under the same name");
+    write("mcp.json", { mcpServers: { same: server("first-secret") } });
+    assert.equal(await fingerprint(), first, "the same definition, after the server was opened again");
+    mkdirSync(join(project, ".pi"));
+    writeFileSync(join(project, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { same: server("first-secret") } }));
+    holdWorkerMcp("fingerprint", project);
+    assert.notEqual(await fingerprint(), first, "a project's server is not the user's, even when defined alike");
+  } finally { await releaseWorkerMcp("fingerprint"); rmSync(project, { recursive: true, force: true }); }
 });
 
 test("a tool whose parameter names providers reject is deferred, so only scripts reach it; a plain one stays declared", async () => {

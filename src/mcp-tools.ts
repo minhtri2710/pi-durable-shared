@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -271,6 +271,9 @@ function definedServers(agentDir: string, project: string | undefined, errors: s
   return defined;
 }
 
+/** Hashed: a definition holds secrets (`env`, `headers`), and other packages read the fingerprint. */
+const fingerprintOf = (definition: object) => createHash("sha256").update(JSON.stringify(definition)).digest("hex");
+
 /** The servers workers use: every server `definedServers` finds, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). An invalid active one is reported in `errors`. */
 function selectedServers(agentDir: string, project: string | undefined, errors: string[]) {
   const defined = definedServers(agentDir, project, errors);
@@ -290,7 +293,7 @@ function selectedServers(agentDir: string, project: string | undefined, errors: 
       continue;
     }
     namespaces.set(ns, name);
-    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, project: from, fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir, project: from }) });
+    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, project: from, fingerprint: fingerprintOf({ kind: checked.kind, config: checked.config, agentDir, project: from }) });
   }
   return chosen;
 }

@@ -8,8 +8,12 @@ export type WorkerMcpEntry = {
   readonly server: {
     /** The trusted project whose `.pi/mcp.json` defines or replaces the server; undefined for one of the user's own. */
     readonly project: string | undefined;
+    /** SHA-256 of the server's definition, so an approval keyed on it holds for that definition only. */
+    readonly fingerprint: string;
   };
-  /** The tools the server marks `readOnlyHint`. pi-guards runs them without asking when `server.project` is undefined. */
+  /** The server's tools: none until it has connected. */
+  readonly extension: { readonly tools?: readonly { readonly name: string }[] };
+  /** Those the server marks `readOnlyHint`. pi-guards runs them without asking when `server.project` is undefined. */
   readonly readOnly: readonly string[];
 };
 export type WorkerMcpState = { readonly entries?: ReadonlyMap<string, WorkerMcpEntry> };
