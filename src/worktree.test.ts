@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createWorktree } from "./worktree.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -94,9 +95,6 @@ test("a creation that fails or is aborted after git made the checkout leaves nei
     assert.equal(made.length, 1);
     assert.equal(existsSync(join(made[0]!.path, "pkg", "a.txt")), true, "the call that lost does not remove the other's checkout");
     await made[0]!.undo();
-    mkdirSync(join(repo, ".pi", "worktrees", "swarm", "claimed"));
-    await assert.rejects(createWorktree(repo, "swarm", "claimed"), /already exists/);
-    assert.deepEqual(left(), [["claimed"], "", 1], "an empty directory is another call's claim, not one to check out into");
   } finally { git(repo, "config", "--unset", "core.hooksPath"); }
 });
 
@@ -115,4 +113,33 @@ test("a worktree made from a linked one is in the main checkout, so removing the
   await first.undo();
   assert.equal(existsSync(join(second.path, "pkg", "a.txt")), true);
   await second.undo();
+});
+
+test("an empty directory left by a call that never made its checkout is used", async () => {
+  mkdirSync(join(repo, ".pi", "worktrees", "swarm", "leftover"), { recursive: true });
+  const tree = await createWorktree(repo, "swarm", "leftover");
+  assert.equal(existsSync(join(tree.path, "pkg", "a.txt")), true);
+  await tree.undo();
+});
+
+test("of two calls that overlap on one name, one succeeds and keeps its checkout", async () => {
+  // A git that holds the first `worktree add` until released, so the second call runs while the first has claimed the name and made nothing.
+  const bin = join(root, "bin"), held = join(root, "held"), release = join(root, "release");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), path = process.env.PATH;
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ "$1 $2" = "worktree add" ] && mkdir "${held}" 2>/dev/null; then while [ ! -e "${release}" ]; do sleep 0.05; done; fi\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const settle = (call: ReturnType<typeof createWorktree>) => call.then((tree) => ({ tree }), (error: Error) => ({ error }));
+    const first = settle(createWorktree(repo, "swarm", "overlap"));
+    while (!existsSync(held)) await delay(20);
+    const second = settle(createWorktree(repo, "swarm", "overlap"));
+    // Long enough for a second call that does not wait for the first to have made its checkout.
+    await Promise.race([second, delay(2_000)]);
+    writeFileSync(release, "");
+    const made = (await Promise.all([first, second])).flatMap((item) => "tree" in item ? [item.tree] : []);
+    assert.equal(made.length, 1);
+    assert.equal(existsSync(join(made[0]!.path, "pkg", "a.txt")), true);
+    await made[0]!.undo();
+  } finally { process.env.PATH = path; writeFileSync(release, ""); }
 });

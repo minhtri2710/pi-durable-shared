@@ -1,9 +1,18 @@
-import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { run as runCommand } from "./command.ts";
+import { processState } from "./process-state.ts";
 
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_MAX_BYTES = 64 * 1024;
+
+/** The last creation queued for each worktree path. Process-wide, so a copy loaded again by a /reload waits its turn too. */
+const creating = processState("pi-durable-shared.worktrees", () => new Map<string, Promise<unknown>>());
+async function inTurn(key: string, work: () => Promise<void>) {
+  const next = (creating.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+  creating.set(key, next);
+  try { await next; } finally { if (creating.get(key) === next) creating.delete(key); }
+}
 
 /**
  * Makes and returns the directory of `host`'s worktrees, `<repo>/.pi/worktrees/<host>`, for the checkout at `top`. It is in the
@@ -60,25 +69,27 @@ export async function createWorktree(cwd: string, host: string, name: string, no
     const result = await runCommand("git", args, { cwd: top, timeoutMs: GIT_TIMEOUT_MS, maxBytes: GIT_MAX_BYTES });
     if (result.code !== 0) throw new Error(`git ${args[0]} failed (${result.code})`);
   };
-  // Whatever the case, as a Mac's disk takes `Swarm/a` for `swarm/a`.
-  const hadBranch = await git(top, "for-each-ref", "--ignore-case", "--format=%(refname)", `refs/heads/${branch}`) !== "";
-  // Making the directory claims it: of two calls with one name only one does, and only that one cleans up. git takes an empty one.
-  const claimed = await mkdir(path).then(() => true, (error) => { if (error.code === "EEXIST") return false; throw error; });
-  // git would take the empty directory another call just claimed, and that call would then remove this one's checkout.
-  if (!claimed && (await readdir(path)).length === 0) throw new Error(`worktree directory already exists, empty: ${path}`);
   const inTree = join(path, relative(top, here));
-  try {
-    await git(top, "worktree", "add", "-b", branch, path, "HEAD");
-    // An untracked directory is not in the checkout.
-    await mkdir(inTree, { recursive: true });
-  } catch (error) {
-    if (claimed) {
-      // Twice: git keeps a worktree it was still making locked.
-      await cleanup("worktree", "remove", "--force", "--force", path).catch(() => {});
-      await rm(path, { recursive: true, force: true }).catch(() => {});
-      if (!hadBranch) await cleanup("branch", "-D", branch).catch(() => {});
+  // One call at a time for a name: git takes an empty directory, so a second could check out into the one the first had
+  // just claimed, and the first would then remove that checkout.
+  await inTurn(path.toLowerCase(), async () => {
+    // Whatever the case, as a Mac's disk takes `Swarm/a` for `swarm/a`.
+    const hadBranch = await git(top, "for-each-ref", "--ignore-case", "--format=%(refname)", `refs/heads/${branch}`) !== "";
+    // Making the directory claims it from other processes: only the call that made it cleans it up.
+    const claimed = await mkdir(path).then(() => true, (error) => { if (error.code === "EEXIST") return false; throw error; });
+    try {
+      await git(top, "worktree", "add", "-b", branch, path, "HEAD");
+      // An untracked directory is not in the checkout.
+      await mkdir(inTree, { recursive: true });
+    } catch (error) {
+      if (claimed) {
+        // Twice: git keeps a worktree it was still making locked.
+        await cleanup("worktree", "remove", "--force", "--force", path).catch(() => {});
+        await rm(path, { recursive: true, force: true }).catch(() => {});
+        if (!hadBranch) await cleanup("branch", "-D", branch).catch(() => {});
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
   return { cwd: inTree, path, branch, undo: async () => { await cleanup("worktree", "remove", "--force", path).catch(() => {}); await cleanup("branch", "-D", branch).catch(() => {}); } };
 }
