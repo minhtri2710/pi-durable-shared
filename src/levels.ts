@@ -7,9 +7,13 @@ import { processState } from "./process-state.ts";
 
 export const TASK_LEVELS = ["easy", "medium", "hard"] as const;
 export type TaskLevel = (typeof TASK_LEVELS)[number];
-/** `max`: how many conversations may run on the model before picks prefer the level's other models; never a hard stop. */
-export type LevelEntry = { model: string; thinking?: ModelThinkingLevel; max?: number };
-/** Each level's models in order of preference; a level that is not set has no preset. */
+/**
+ * `max`: how many conversations may run on the model before picks prefer the level's other models; never a hard stop.
+ * `preset`: set by presetLevels, how far the entry's preset is from the active one (0); picks borrow from a later
+ * preset only when every model of the earlier ones is unusable or cooling down.
+ */
+export type LevelEntry = { model: string; thinking?: ModelThinkingLevel; max?: number; preset?: number };
+/** Each level's models in order of preference; a level that is not set has no models. */
 export type LevelsConfig = Partial<Record<TaskLevel, LevelEntry[]>>;
 export type ResolvedLevel = { provider: string; modelId: string; spec: string; thinking?: ModelThinkingLevel };
 
@@ -17,16 +21,16 @@ export type ResolvedLevel = { provider: string; modelId: string; spec: string; t
 export const MODEL_THINKING_LEVELS: readonly ModelThinkingLevel[] = Object.keys({ off: 0, minimal: 0, low: 0, medium: 0, high: 0, xhigh: 0, max: 0 } satisfies Record<ModelThinkingLevel, 0>) as ModelThinkingLevel[];
 const THINKING: readonly string[] = MODEL_THINKING_LEVELS;
 
-/** The `levels` value of `file` checked: keys easy|medium|hard, each an array of { model: "provider/id", thinking?, max? }. Anything else throws and names the file. */
-export function parseLevels(raw: unknown, file: string): LevelsConfig {
+/** `raw`, the value at `at` of `file`, checked: keys easy|medium|hard, each an array of { model: "provider/id", thinking?, max? }. Anything else throws and names the file and field. */
+export function parseLevels(raw: unknown, file: string, at = "levels"): LevelsConfig {
   if (raw === undefined) return {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`levels in ${file} must be an object`);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${at} in ${file} must be an object`);
   const result: LevelsConfig = {};
   for (const [level, entries] of Object.entries(raw)) {
-    if (!(TASK_LEVELS as readonly string[]).includes(level)) throw new Error(`levels in ${file} has unknown level "${level}"; use ${TASK_LEVELS.join(", ")}`);
-    if (!Array.isArray(entries)) throw new Error(`levels.${level} in ${file} must be an array`);
+    if (!(TASK_LEVELS as readonly string[]).includes(level)) throw new Error(`${at} in ${file} has unknown level "${level}"; use ${TASK_LEVELS.join(", ")}`);
+    if (!Array.isArray(entries)) throw new Error(`${at}.${level} in ${file} must be an array`);
     result[level as TaskLevel] = entries.map((entry, index) => {
-      const where = `levels.${level}[${index}] in ${file}`;
+      const where = `${at}.${level}[${index}] in ${file}`;
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`${where} must be an object`);
       const { model, thinking, max } = entry as { model?: unknown; thinking?: unknown; max?: unknown };
       if (typeof model !== "string" || /\s/.test(model) || !parseModel(model)) throw new Error(`${where} model must be "provider/id"`);
@@ -34,6 +38,48 @@ export function parseLevels(raw: unknown, file: string): LevelsConfig {
       if (max !== undefined && (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1)) throw new Error(`${where} max must be a positive integer`);
       return { model, ...(thinking !== undefined ? { thinking: thinking as ModelThinkingLevel } : {}), ...(max !== undefined ? { max } : {}) };
     });
+  }
+  return result;
+}
+
+export type Preset = { name: string; levels: LevelsConfig };
+/** The presets in the order they are borrowed from, and the name of the one picks prefer. */
+export type PresetsConfig = { presets: Preset[]; active?: string };
+
+/**
+ * The `presets` and `activePreset` values of `file` checked: an array of { name, levels? } with distinct names without
+ * spaces, and the name of one of them (absent only when there is none). Anything else throws and names the file and field.
+ */
+export function parsePresets(rawPresets: unknown, rawActive: unknown, file: string): PresetsConfig {
+  if (rawPresets !== undefined && !Array.isArray(rawPresets)) throw new Error(`presets in ${file} must be an array`);
+  const names = new Set<string>();
+  const presets = (rawPresets ?? []).map((preset: unknown, index: number): Preset => {
+    const where = `presets[${index}]`;
+    if (!preset || typeof preset !== "object" || Array.isArray(preset)) throw new Error(`${where} in ${file} must be an object`);
+    const { name, levels } = preset as { name?: unknown; levels?: unknown };
+    if (typeof name !== "string" || !/^[^\s\p{Cc}]+$/u.test(name)) throw new Error(`${where}.name in ${file} must be a non-empty name without spaces`);
+    if (names.has(name)) throw new Error(`${where}.name in ${file} repeats "${name}"`);
+    names.add(name);
+    return { name, levels: parseLevels(levels, file, `${where}.levels`) };
+  });
+  if (!presets.length && rawActive === undefined) return { presets };
+  if (typeof rawActive !== "string" || !names.has(rawActive)) throw new Error(`activePreset in ${file} must be the name of one of its presets`);
+  return { presets, active: rawActive };
+}
+
+/**
+ * The levels picks read: per level the active preset's models, then those of the presets after it in list order,
+ * wrapping round, each marked with that rank. A model listed twice in a level keeps its best one.
+ */
+export function presetLevels({ presets, active }: Readonly<PresetsConfig>): LevelsConfig {
+  const start = Math.max(0, presets.findIndex((preset) => preset.name === active));
+  const ordered = [...presets.slice(start), ...presets.slice(0, start)], result: LevelsConfig = {};
+  for (const level of TASK_LEVELS) {
+    const entries = new Map<string, LevelEntry>();
+    ordered.forEach((preset, rank) => {
+      for (const entry of preset.levels[level] ?? []) if (!entries.has(entry.model)) entries.set(entry.model, { ...entry, preset: rank });
+    });
+    if (entries.size) result[level] = [...entries.values()];
   }
   return result;
 }
@@ -95,9 +141,9 @@ export function modelLoad(now = Date.now()): Map<string, number> {
 }
 
 /**
- * `entries` of a level in the order picks try them: models not cooling down first, then those
+ * `entries` of a level in the order picks try them: models not cooling down first, then the earlier preset, then those
  * below their `max`, then the least busy, then configured order. Models cooling down follow, the one whose cooldown
- * ends first ahead. A full or cooling model is
+ * ends first ahead. So a busy or full model never makes a pick borrow from another preset, and a full or cooling one is
  * still picked when nothing else is usable.
  */
 export function rankEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
@@ -105,9 +151,9 @@ export function rankEntries(entries: readonly LevelEntry[], now = Date.now()): L
   return entries
     .map((entry, index) => {
       const load = busy.get(entry.model) ?? 0;
-      return { entry, index, until: cooling.get(entry.model) ?? 0, full: entry.max !== undefined && load >= entry.max ? 1 : 0, busy: load };
+      return { entry, index, until: cooling.get(entry.model) ?? 0, preset: entry.preset ?? 0, full: entry.max !== undefined && load >= entry.max ? 1 : 0, busy: load };
     })
-    .sort((a, b) => a.until - b.until || a.full - b.full || a.busy - b.busy || a.index - b.index)
+    .sort((a, b) => a.until - b.until || a.preset - b.preset || a.full - b.full || a.busy - b.busy || a.index - b.index)
     .map((item) => item.entry);
 }
 
@@ -214,12 +260,22 @@ export function formatModelFallback(event: ModelFallback): string {
   return `${head}; no other model of its levels is left${event.tried?.length ? ` (tried ${event.tried.join(", ")})` : ""}.`;
 }
 
-/** The configured levels as a prompt section, or undefined when none has a model, so an unset config costs no tokens. */
+/**
+ * The configured levels as a prompt section, or undefined when none has a model, so an unset config costs no tokens.
+ * Each level names the models of its nearest preset; it does not change with cooldowns, so it stays cacheable.
+ */
 export function formatLevelsPrompt(levels: LevelsConfig): string | undefined {
-  const lines = TASK_LEVELS.filter((level) => levels[level]?.length).map((level) => `- ${level}: ${levels[level]!.map((entry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model).join(", ")}`);
+  let borrowed = false;
+  const lines = TASK_LEVELS.filter((level) => levels[level]?.length).map((level) => {
+    const nearest = Math.min(...levels[level]!.map((entry) => entry.preset ?? 0));
+    const own = levels[level]!.filter((entry) => (entry.preset ?? 0) === nearest);
+    borrowed ||= own.length < levels[level]!.length;
+    return `- ${level}: ${own.map((entry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model).join(", ")}`;
+  });
   return lines.length ? [
     "Task difficulty levels (pass level to a delegation tool to use the least busy available model of that level, or pick one of its models yourself; unset levels use the default):",
     ...lines,
+    ...(borrowed ? ["When a level's models above are out of quota or unavailable, a delegation by level borrows that level's model from another preset."] : []),
     "Pick the lowest level that fits: easy for lookups, reading and mechanical edits; medium for a bounded change" +
       " with clear checks; hard for design, refactors across modules and hard debugging. A worker starts without this" +
       " session's context and loads it again, so work this session already holds the context for is cheaper done here.",

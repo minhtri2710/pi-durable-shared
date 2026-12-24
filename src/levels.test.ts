@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { clearModelCooldowns, cooldownFile, demoteModel, MAX_MODEL_COOLDOWN_MS, MODEL_COOLDOWN_MS, modelCooldowns, resetTime } from "./cooldowns.ts";
-import { clearModelBusy, fallbackModel, formatLevelsPrompt, formatModelFallback, isTransientModelError, markModelBusy, MODEL_LOAD_TTL_MS, modelLoad, onModelFallback, parseLevels, reportModelFallback, readLevels, registerLevelsProvider, reservePick, resetModelLoad, resolveLevel, type LevelsConfig } from "./levels.ts";
+import { clearModelBusy, fallbackModel, formatLevelsPrompt, formatModelFallback, isTransientModelError, markModelBusy, MODEL_LOAD_TTL_MS, modelLoad, onModelFallback, parseLevels, parsePresets, presetLevels, rankEntries, reportModelFallback, readLevels, registerLevelsProvider, reservePick, resetModelLoad, resolveLevel, type LevelsConfig } from "./levels.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "levels-"));
 process.once("exit", () => rmSync(DIR, { recursive: true, force: true }));
@@ -322,7 +322,83 @@ test("fallbackModel options.anyLevel goes on to the other levels only when its o
 });
 
 const quota = registry(["g/e", "g/h", "g/h2", "c/e", "c/h", "l/h"], ["g/e", "g/h", "g/h2", "c/e", "c/h", "l/h"]);
+const presetsConfig = (active: string) => parsePresets([
+  { name: "gpt", levels: { easy: [{ model: "g/e" }], hard: [{ model: "g/h", max: 1 }, { model: "g/h2" }] } },
+  { name: "claude", levels: { easy: [{ model: "c/e" }], hard: [{ model: "c/h", thinking: "high" }, { model: "g/h", thinking: "low" }] } },
+  { name: "local", levels: { hard: [{ model: "l/h" }] } },
+], active, "f");
 const hardPick = (levels: LevelsConfig) => resolveLevel(quota, "hard", levels, { reserve: false })?.spec;
+
+test("parsePresets keeps ordered presets and names the file and the bad field", () => {
+  assert.deepEqual(parsePresets(undefined, undefined, "f"), { presets: [] });
+  assert.deepEqual(parsePresets([{ name: "a" }], "a", "f"), { presets: [{ name: "a", levels: {} }], active: "a" });
+  for (const [presets, active, message] of [
+    [{}, undefined, /presets in f must be an array/],
+    [["gpt"], "gpt", /presets\[0\] in f must be an object/],
+    [[{ name: "" }], "", /presets\[0\]\.name in f must be a non-empty name/],
+    [[{ name: "my gpt" }], "my gpt", /presets\[0\]\.name in f must be a non-empty name/],
+    [[{ name: "a" }, { name: "a" }], "a", /presets\[1\]\.name in f repeats "a"/],
+    [[{ name: "a" }], "b", /activePreset in f must be the name/],
+    [[{ name: "a" }], undefined, /activePreset in f must be the name/],
+    [undefined, "a", /activePreset in f must be the name/],
+    [[{ name: "a", levels: { hard: [{ model: "x" }] } }], "a", /presets\[0\]\.levels\.hard\[0\] in f model must be/],
+    [[{ name: "a", levels: [] }], "a", /presets\[0\]\.levels in f must be an object/],
+  ] as const) assert.throws(() => parsePresets(presets, active, "f"), message);
+});
+
+test("presetLevels lists each level active preset first, then the following ones wrapping round, keeping a repeated model's best rank", () => {
+  assert.deepEqual(presetLevels(presetsConfig("claude")), {
+    easy: [{ model: "c/e", preset: 0 }, { model: "g/e", preset: 2 }],
+    hard: [{ model: "c/h", thinking: "high", preset: 0 }, { model: "g/h", thinking: "low", preset: 0 }, { model: "l/h", preset: 1 }, { model: "g/h2", preset: 2 }],
+  });
+  assert.deepEqual(presetLevels({ presets: [] }), {});
+});
+
+test("picks stay on the active preset while busy or full, borrow when it cools or lacks auth, and return afterwards", (t) => {
+  const levels = presetLevels(presetsConfig("gpt"));
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  clearModelCooldowns(); resetModelLoad();
+  try {
+    for (const key of ["a", "b", "c"]) { markModelBusy("h" + key, "g/h"); markModelBusy("h2" + key, "g/h2"); }
+    assert.equal(hardPick(levels), "g/h2", "busy and full models are still the active preset's");
+    demoteModel("g/h2", "429 reset after 2h");
+    assert.equal(hardPick(levels), "g/h", "full, but not cooling");
+    demoteModel("g/h", "429 reset after 1h");
+    assert.equal(hardPick(levels), "c/h", "the next preset's same level");
+    assert.equal(resolveLevel(quota, "easy", levels, { reserve: false })?.spec, "g/e", "other levels are unaffected");
+    demoteModel("c/h", "429 reset after 3h");
+    assert.equal(hardPick(levels), "l/h");
+    demoteModel("l/h", "429 reset after 4h");
+    assert.equal(hardPick(levels), "g/h", "all cooling: the earliest end");
+    t.mock.timers.tick(3_600_000);
+    assert.equal(hardPick(levels), "g/h", "quota is back: the active preset again");
+    const noGpt = registry(["g/h", "g/h2", "c/h"], ["c/h"]);
+    assert.equal(resolveLevel(noGpt, "hard", levels, { reserve: false })?.spec, "c/h", "no auth borrows too");
+    clearModelCooldowns(); resetModelLoad();
+    assert.deepEqual(rankEntries(presetLevels(presetsConfig("local")).hard!).map((entry) => entry.model), ["l/h", "g/h", "g/h2", "c/h"], "wraps to the first preset");
+  } finally { clearModelCooldowns(); resetModelLoad(); }
+});
+
+test("fallbackModel stays in the level across presets, cools the failed model for the stated time and returns to the active preset", () => {
+  const levels = presetLevels(presetsConfig("gpt"));
+  const next = (spec: string, attempted: string[], failure: string) => fallbackModel(levels, quota, { provider: spec.split("/")[0], modelId: spec.split("/")[1] }, attempted, failure)?.spec;
+  clearModelCooldowns(); resetModelLoad();
+  try {
+    assert.equal(next("g/h", [], "429 reset after 5h"), "g/h2");
+    assert.equal(next("g/h2", ["g/h"], "429 reset after 5h"), "c/h");
+    assert.equal(next("c/h", [], "429 reset after 1m"), "l/h", "from a borrowed preset, past the cooling active one");
+    clearModelCooldowns("g/h2");
+    resetModelLoad();
+    assert.equal(next("l/h", [], "503"), "g/h2", "the active preset as soon as it is usable");
+  } finally { clearModelCooldowns(); resetModelLoad(); }
+});
+
+test("formatLevelsPrompt names each level's nearest preset and says others are borrowed, whatever is cooling", () => {
+  const levels = presetLevels(presetsConfig("gpt")), text = formatLevelsPrompt(levels)!;
+  assert.match(text, /\n- easy: g\/e\n- hard: g\/h, g\/h2\n[^\n]*borrows/);
+  demoteModel("g/h"); demoteModel("g/h2");
+  try { assert.equal(formatLevelsPrompt(levels), text); } finally { clearModelCooldowns(); }
+});
 
 test("resetTime reads every reset form providers send", () => {
   const now = Date.parse("2026-12-22T06:36:33Z"), seconds = (n: number) => now + n * 1000;

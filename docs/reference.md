@@ -111,13 +111,24 @@ Only `~`, `~/` and `file://` are expanded; a leading `@` is an ordinary characte
 
 **`model`**: `parseModel("provider/id")` splits a name. `resolveModel(registry, name)` also checks that the model exists and that you are signed in.
 
-**`levels`**: lists of models for easy, medium and hard work, which users set with [pi-utils](https://github.com/minhtri2710/pi-utils).
+**`levels`**: lists of models for easy, medium and hard work, kept in named presets that users set with [pi-utils](https://github.com/minhtri2710/pi-utils).
+
+A preset holds one list per level, for example a `gpt` preset and a `claude` preset. The presets are in a fixed order and one of them is active. `parsePresets` checks them, and `presetLevels` turns them into one list per level: the active preset's models first, then those of the following presets, wrapping round. Each entry carries its distance from the active preset in `preset`.
+
+Every pick tries a level's models in this order (`rankEntries`):
+
+1. Models that are not cooling down, before models that are.
+2. The nearer preset. So a model of another preset is borrowed only when every nearer one is unknown, without sign-in or cooling down. When the quota is back, new picks return to the active preset.
+3. Models below their `max` number of conversations, then the least busy, then the configured order. A busy or full model never causes borrowing.
+
+When every model is cooling down, the one whose cooldown ends first is picked, so a pick never fails for that reason.
 
 - `readLevels()` returns the lists, empty without pi-utils.
-- `resolveLevel(registry, level)` picks the least busy usable model of a level. A model at its `max` number of conversations comes after the others. Models cooling down come last, the one whose cooldown ends first ahead.
+- `resolveLevel(registry, level)` picks the first usable model of a level.
 - `isTransientModelError` tells a temporary failure, such as a rate limit, from a lasting one, such as a wrong key.
-- `fallbackModel` takes the error, cools the failed model down and picks the next model of the same levels. With `anyLevel` it goes on to the other levels, harder ones first, when those have none left. `skip` refuses a model with a reason, and `onSkip` reports each model passed over.
+- `fallbackModel` takes the error, cools the failed model down and picks the next model of the same level, across presets. With `anyLevel` it goes on to the other levels, harder ones first, when those have none left. `skip` refuses a model with a reason, and `onSkip` reports each model passed over.
 - `reportModelFallback` and `onModelFallback` announce a switch and listen for one. `formatModelFallback` says how long the failed model is skipped.
+- `formatLevelsPrompt` names each level's models of the nearest preset. It does not change with cooldowns.
 - `MODEL_THINKING_LEVELS` lists the thinking levels, from `off` to `max`.
 
 **`cooldowns`**: which models to leave alone for now.
