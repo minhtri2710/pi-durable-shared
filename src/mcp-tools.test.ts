@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { WorkerMcpState } from "./guards-host.ts";
 
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-mcp-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
@@ -326,13 +327,13 @@ test("a server that cannot start is reported and leaves the others usable", asyn
 
 test("tools a server marks readOnlyHint are published for pi-guards and say they run without approval", async () => {
   write("mcp.json", { mcpServers: { reader: { command: process.execPath, args: [fixture], env: { FIXTURE_READ_ONLY: "1" } }, writer: { command: process.execPath, args: [fixture] } } });
-  const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")];
+  const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")] as WorkerMcpState;
   try {
     const { tools } = await workerMcpReady(AGENT_DIR);
-    assert.deepEqual([...shared.readOnly], ["mcp__reader__echo"]);
+    assert.deepEqual([...shared.entries!].map(([name, { server, readOnly }]) => [name, server.project, readOnly]).sort(), [["reader", undefined, ["mcp__reader__echo"]], ["writer", undefined, []]]);
     assert.deepEqual(tools.map((tool) => /runs without approval/.test(tool.description)), [true, false]);
   } finally { await closeWorkerMcp(); }
-  assert.equal(shared.readOnly, undefined, "closed connections publish nothing");
+  assert.equal(shared.entries, undefined, "closed connections publish nothing");
 });
 
 test("a tool whose parameter names providers reject is deferred, so only scripts reach it; a plain one stays declared", async () => {

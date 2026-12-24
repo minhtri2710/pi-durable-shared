@@ -1,10 +1,18 @@
 import type { defineSignal, Extension, Harness, SignalResult } from "@earendil-works/pi-durable";
 
-/** The state key of the worker MCP connections; pi-guards reads `readOnly` from it (`WorkerMcpState`). */
+/** The state key of the worker MCP connections, kept by `mcp-tools`; pi-guards reads it as `WorkerMcpState`. */
 export const WORKER_MCP_NAME = "pi-worker-mcp";
 export const WORKER_MCP_KEY = Symbol.for(WORKER_MCP_NAME);
-/** What pi-guards reads of the worker MCP state: the tools whose server marks them `readOnlyHint`, which run without asking. */
-export type WorkerMcpState = { readOnly?: ReadonlySet<string> };
+/** One server of the worker MCP state, as far as pi-guards reads it. */
+export type WorkerMcpEntry = {
+  readonly server: {
+    /** The trusted project whose `.pi/mcp.json` defines or replaces the server; undefined for one of the user's own. */
+    readonly project: string | undefined;
+  };
+  /** The tools the server marks `readOnlyHint`. pi-guards runs them without asking when `server.project` is undefined. */
+  readonly readOnly: readonly string[];
+};
+export type WorkerMcpState = { readonly entries?: ReadonlyMap<string, WorkerMcpEntry> };
 
 /** Where pi-guards publishes its host contract on globalThis, so no host imports pi-guards. */
 export const GUARDS_KEY = Symbol.for("pi-guards.host");

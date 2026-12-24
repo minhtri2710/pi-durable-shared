@@ -29,7 +29,7 @@ import { McpOAuthAuthorizationRequiredError, type McpAuthProvider } from "@earen
 import { readJsonObject } from "./config-file.ts";
 import { processState } from "./process-state.ts";
 import { MCP_TEMP_PREFIX, sweepTempFilesOnce } from "./retention.ts";
-import { WORKER_MCP_NAME } from "./guards-host.ts";
+import { WORKER_MCP_NAME, type WorkerMcpState } from "./guards-host.ts";
 import { MCP_PREFIX } from "./worker-extensions.ts";
 import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./mcp-oauth.ts";
 
@@ -136,7 +136,6 @@ type Connected = { served: Served[]; links: Link[]; extensions: Extension<ToolRe
 type AuthResolver = (provider: string) => Promise<string | undefined>;
 // On globalThis, not module-local: a /reload loads this module again, and its own variable would open the servers a second
 // time while the first set stays open. `holders`: the sessions of pi-swarm and pi-teamwork using the set; the last to let go closes it.
-// `readOnly`: the tools of the open set whose server marks them `readOnlyHint`; pi-guards runs those without asking.
 // `project`: the trusted project whose `.pi/mcp.json` is read too, set by the session that held the set last: Pi runs one session at a time.
 // `listeners`: called after every change, by key, so a module loaded again replaces its own.
 const shared = processState(
@@ -151,13 +150,14 @@ const shared = processState(
       view?: Promise<Connected>;
       current?: Connected;
       holders?: Set<string>;
-      readOnly?: ReadonlySet<string>;
       authResolver?: AuthResolver;
       stale?: boolean;
       listeners?: Map<string, () => void>;
       project?: string;
       projectStamp?: string
     }));
+// pi-guards reads this state from globalThis: a change of the shape it reads fails here.
+shared satisfies WorkerMcpState;
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
   shared.authResolver = resolver;
@@ -274,7 +274,7 @@ function definedServers(agentDir: string, project: string | undefined, errors: s
 /** The servers workers use: every server `definedServers` finds, except those with `enabled: false` (off everywhere) or `workers: false` (off for workers only). An invalid active one is reported in `errors`. */
 function selectedServers(agentDir: string, project: string | undefined, errors: string[]) {
   const defined = definedServers(agentDir, project, errors);
-  const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; project?: string; fingerprint: string }[] = [];
+  const chosen: { name: string; kind: "stdio" | "http"; config: any; agentDir: string; project: string | undefined; fingerprint: string }[] = [];
   const namespaces = new Map<string, string>();
   for (const [name, { entry, project: from }] of defined) {
     const checked = checkEntry(name, entry);
@@ -290,7 +290,7 @@ function selectedServers(agentDir: string, project: string | undefined, errors: 
       continue;
     }
     namespaces.set(ns, name);
-    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, ...(from ? { project: from } : {}), fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir, project: from }) });
+    chosen.push({ name, kind: checked.kind, config: checked.config, agentDir, project: from, fingerprint: JSON.stringify({ kind: checked.kind, config: checked.config, agentDir, project: from }) });
   }
   return chosen;
 }
@@ -532,7 +532,6 @@ function publish() {
   };
   shared.current = view;
   shared.view = Promise.resolve(view);
-  shared.readOnly = new Set(connected.flatMap((entry) => entry.readOnly));
   for (const listener of shared.listeners?.values() ?? []) {
     try { listener(); } catch (error) { console.error(`[pi-durable-shared] worker MCP listener: ${error instanceof Error ? error.message : String(error)}`); }
   }
@@ -620,7 +619,6 @@ export async function closeWorkerMcp() {
   shared.project = undefined;
   shared.projectStamp = undefined;
   shared.authStamp = undefined;
-  shared.readOnly = undefined;
   shared.stale = false;
   await Promise.all([...entries?.values() ?? []].map((entry) => { if (entry.link) return closeLink(entry.link); entry.stop?.(); return entry.settled; }));
 }
