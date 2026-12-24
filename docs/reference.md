@@ -199,6 +199,7 @@ Output too large for the conversation goes to a temporary file, removed after se
 
 | Module | What it does |
 | --- | --- |
+| `on-branch` | `onBranch(sessionManager, anchor)` says whether the session is still on the branch a job was started on. `anchor` is `getLeafId()` at the start. A compaction does not change the answer; an anchor the session does not have counts as on the branch |
 | `project-rules` | `projectRules(cwd, agentDir)` collects `AGENTS.md` or `CLAUDE.md` text, up to 20,000 characters |
 | `search-tools` | `grep` and `find` for workers, using ripgrep and fd |
 | `tool-arguments` | Accepts a list or object that a model sent as text |
