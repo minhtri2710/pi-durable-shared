@@ -75,7 +75,7 @@ Import each module by name, as in the example.
 | [Save files and keep state](docs/reference.md#files-and-state) | `config-file`, `process-state`, `reload-grace` |
 | [Run commands and use git](docs/reference.md#commands-and-git) | `command`, `worktree` |
 | [Contain an agent](docs/reference.md#containing-an-agent) | `sandbox`, `workspace-tools`, `tool-paths` |
-| [Choose models and limit cost](docs/reference.md#models-and-cost) | `model`, `levels`, `budget`, `isolated-session` |
+| [Choose models and limit cost](docs/reference.md#models-and-cost) | `model`, `levels`, `cooldowns`, `budget`, `isolated-session` |
 | [Run workers](docs/reference.md#workers) | `durable-runtime`, `worker-host`, `worker-prompts`, `worker-tools` and others |
 | [Test an extension](docs/reference.md#testing) | `testing`, and the `pi-lint-state` command |
 

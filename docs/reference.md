@@ -114,11 +114,17 @@ Only `~`, `~/` and `file://` are expanded; a leading `@` is an ordinary characte
 **`levels`**: lists of models for easy, medium and hard work, which users set with [pi-utils](https://github.com/minhtri2710/pi-utils).
 
 - `readLevels()` returns the lists, empty without pi-utils.
-- `resolveLevel(registry, level)` picks the least busy usable model of a level. A model at its `max` number of conversations comes after the others.
+- `resolveLevel(registry, level)` picks the least busy usable model of a level. A model at its `max` number of conversations comes after the others. Models cooling down come last, the one whose cooldown ends first ahead.
 - `isTransientModelError` tells a temporary failure, such as a rate limit, from a lasting one, such as a wrong key.
-- `fallbackModel` picks the next model of the same levels after a failure and puts the failed one last for 30 minutes. With `anyLevel` it goes on to the other levels, harder ones first, when those have none left. `skip` refuses a model with a reason, and `onSkip` reports each model passed over.
-- `reportModelFallback` and `onModelFallback` announce a switch and listen for one.
+- `fallbackModel` takes the error, cools the failed model down and picks the next model of the same levels. With `anyLevel` it goes on to the other levels, harder ones first, when those have none left. `skip` refuses a model with a reason, and `onSkip` reports each model passed over.
+- `reportModelFallback` and `onModelFallback` announce a switch and listen for one. `formatModelFallback` says how long the failed model is skipped.
 - `MODEL_THINKING_LEVELS` lists the thinking levels, from `off` to `max`.
+
+**`cooldowns`**: which models to leave alone for now.
+
+- A cooldown ends at the reset time the error states (`resetTime`). When the error states none, or one that is past or more than 32 days ahead, it lasts 30 minutes. A later, shorter error does not shorten it. A Z.ai date without a time zone is read as China time (UTC+8).
+- Cooldowns are kept in `model-cooldowns.json` in Pi's agent folder, as model names and end times only. Every Pi process reads it at each pick. When the file cannot be written, a process keeps its own cooldowns in memory, and a broken file is replaced.
+- `modelCooldowns()` lists them and `clearModelCooldowns(model)` ends one, or all without a model, for example after you bought more quota.
 
 **`budget`**: `budgetedStream(stream, remaining, onRefuse)` fits every model request into the money left. It limits the answer's length, and does not send a request that leaves room for fewer than 256 output tokens. Sizes are estimates with a 25% margin, at the model's list price.
 

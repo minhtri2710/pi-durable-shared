@@ -1,6 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type AssistantMessage, isRetryableAssistantError, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { demoteModel, modelCooldowns } from "./cooldowns.ts";
 import { parseModel } from "./model.ts";
 import { processState } from "./process-state.ts";
 
@@ -60,35 +61,6 @@ function usableEntry(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">
   return parsed && model && registry.hasConfiguredAuth(model) ? { ...parsed, spec: entry.model, ...(entry.thinking ? { thinking: entry.thinking } : {}) } : undefined;
 }
 
-/** How long a model that failed with a temporary error stays behind the others of its levels. */
-export const MODEL_COOLDOWN_MS = 30 * 60_000;
-// Process-wide, so a /reload and every copy of this package share cooldowns. Its own key: older copies of this package
-// keep a demotion map of another shape under "pi-durable-shared.demoted-models".
-const demoted = processState("pi-durable-shared.model-cooldown", () => ({ seq: 0, order: new Map<string, { seq: number; until: number }>() }));
-
-/**
- * Moves `spec` (`provider/id`) behind the other models of any level that lists it, process-wide and for
- * MODEL_COOLDOWN_MS, so picks try the others first without touching the config file; then it ranks as before.
- */
-export function demoteModel(spec: string, now = Date.now()): void {
-  demoted.order.set(spec, { seq: ++demoted.seq, until: now + MODEL_COOLDOWN_MS });
-}
-
-/** Clears every model cooldown in this process. */
-export function resetDemotedModels(): void {
-  demoted.order.clear();
-  demoted.seq = 0;
-}
-
-/** The cooldown rank of `spec` now: 0 when it is not cooling down, else its demotion order (the latest highest). */
-function cooldownRank(spec: string, now: number): number {
-  const entry = demoted.order.get(spec);
-  if (!entry) return 0;
-  if (entry.until > now) return entry.seq;
-  demoted.order.delete(spec);
-  return 0;
-}
-
 /** A conversation that sent no request for this long no longer counts as load: a cancelled or crashed worker cannot hold it. */
 export const MODEL_LOAD_TTL_MS = 15 * 60_000;
 /** A pick counts as load until its conversation's first request takes over, or for this long. */
@@ -123,17 +95,19 @@ export function modelLoad(now = Date.now()): Map<string, number> {
 }
 
 /**
- * Entries with models in cooldown last (most recently demoted last), then models whose load reached their `max`, then the
- * least busy first, then in configured order. A full model is still picked when every other one is full too or unusable.
+ * `entries` of a level in the order picks try them: models not cooling down first, then those
+ * below their `max`, then the least busy, then configured order. Models cooling down follow, the one whose cooldown
+ * ends first ahead. A full or cooling model is
+ * still picked when nothing else is usable.
  */
-function orderedEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
-  const busy = modelLoad(now);
+export function rankEntries(entries: readonly LevelEntry[], now = Date.now()): LevelEntry[] {
+  const busy = modelLoad(now), cooling = modelCooldowns(now);
   return entries
     .map((entry, index) => {
       const load = busy.get(entry.model) ?? 0;
-      return { entry, index, rank: cooldownRank(entry.model, now), full: entry.max !== undefined && load >= entry.max ? 1 : 0, busy: load };
+      return { entry, index, until: cooling.get(entry.model) ?? 0, full: entry.max !== undefined && load >= entry.max ? 1 : 0, busy: load };
     })
-    .sort((a, b) => a.rank - b.rank || a.full - b.full || a.busy - b.busy || a.index - b.index)
+    .sort((a, b) => a.until - b.until || a.full - b.full || a.busy - b.busy || a.index - b.index)
     .map((item) => item.entry);
 }
 
@@ -152,13 +126,13 @@ function picked(usable: ResolvedLevel): ResolvedLevel {
 }
 
 /**
- * The least busy model of `level` that the registry knows and has auth for (models demoted after a transient error last,
- * then models at their `max`, ties in configured order), or undefined when the level is unset or none is usable. The pick counts as load for a while.
+ * The first model of `level` in rankEntries order that the registry knows and has auth for, or undefined when the level
+ * is unset or none is usable. The pick counts as load for a while.
  */
 export function resolveLevel(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">, level: TaskLevel | undefined, levels: LevelsConfig = readLevels(), options?: { reserve?: boolean }): ResolvedLevel | undefined {
   if (!level) return undefined;
   const reserve = options?.reserve ?? true;
-  for (const entry of orderedEntries(levels[level] ?? [])) {
+  for (const entry of rankEntries(levels[level] ?? [])) {
     const usable = usableEntry(registry, entry);
     if (usable) return reserve ? picked(usable) : usable;
   }
@@ -178,9 +152,9 @@ export function isTransientModelError(reason: string, detail?: JsonValue) {
   return !PERMANENT.test(text) && (SWITCHABLE.test(text) || isRetryableAssistantError({ stopReason: "error", errorMessage: text } as AssistantMessage));
 }
 /**
- * The next model to run on after `current` failed: demotes `current` to the end of its levels for later picks, then
- * returns the least busy usable model (known, with auth, preferring non-demoted ones) of the levels that list `current`,
- * skipping `current`, `attempted`, and any entry `skip` gives a reason against; undefined when `current` is in no level or
+ * The next model to run on after `current` failed with `failure` (the error's text or detail): cools `current` down
+ * (demoteModel), then returns the first usable model (known, with auth) in rankEntries order of the levels that list
+ * `current`, skipping `current`, `attempted`, and any entry `skip` gives a reason against; undefined when `current` is in no level or
  * none is left. With `anyLevel`, the other levels follow once those have none: harder ones first, then easier, the nearest
  * first. `onSkip` hears of each model passed over, except those tried, and why.
  */
@@ -189,15 +163,16 @@ export function fallbackModel(
   registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">,
   current: Readonly<{ provider: string; modelId: string }>,
   attempted: readonly string[],
+  failure: JsonValue | undefined,
   options?: { anyLevel?: boolean; skip?: (entry: LevelEntry) => string | undefined; onSkip?: (model: string, reason: string) => void }
 ): ResolvedLevel | undefined {
   const spec = `${current.provider}/${current.modelId}`;
   const own = TASK_LEVELS.filter((level) => levels[level]?.some((item) => item.model === spec));
   if (!own.length) return undefined;
-  demoteModel(spec);
+  demoteModel(spec, failure);
   const hardest = TASK_LEVELS.indexOf(own.at(-1)!);
   const others = options?.anyLevel ? [...TASK_LEVELS.slice(hardest + 1), ...TASK_LEVELS.slice(0, hardest).reverse()].filter((level) => !own.includes(level)) : [];
-  for (const entry of [own, ...others.map((level) => [level])].flatMap((group) => orderedEntries(group.flatMap((level) => levels[level] ?? [])))) {
+  for (const entry of [own, ...others.map((level) => [level])].flatMap((group) => rankEntries(group.flatMap((level) => levels[level] ?? [])))) {
     if (entry.model === spec || attempted.includes(entry.model)) continue;
     const refused = options?.skip?.(entry), usable = refused ? undefined : usableEntry(registry, entry);
     if (usable) return picked(usable);
@@ -226,10 +201,16 @@ export function reportModelFallback(event: ModelFallback): void {
 }
 
 const clipLine = (text: string, max: number) => { const line = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
+/** `ms` rounded up to whole minutes, as "30m", "5h 18m" or "3d 18h 42m". */
+const duration = (ms: number) => {
+  const minutes = Math.ceil(ms / 60_000);
+  return [[Math.floor(minutes / 1440), "d"], [Math.floor(minutes / 60) % 24, "h"], [minutes % 60, "m"]].filter(([count]) => count).map((part) => part.join("")).join(" ");
+};
 /** The one-line note a session keeps of a model switch. */
 export function formatModelFallback(event: ModelFallback): string {
   const head = `[model fallback] ${clipLine(event.worker, 80)}: ${event.from} failed (${clipLine(event.reason, 200) || "temporary error"})`;
-  if (event.to) return `${head}; continuing on ${event.to}. ${event.from} is skipped for ${MODEL_COOLDOWN_MS / 60_000} minutes.`;
+  const now = Date.now(), until = modelCooldowns(now).get(event.from);
+  if (event.to) return `${head}; continuing on ${event.to}.${until ? ` ${event.from} is skipped for ${duration(until - now)}.` : ""}`;
   return `${head}; no other model of its levels is left${event.tried?.length ? ` (tried ${event.tried.join(", ")})` : ""}.`;
 }
 
