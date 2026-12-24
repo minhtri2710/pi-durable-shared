@@ -450,12 +450,12 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
     const deferred = exposure === "deferred" || exposure === "codemode" || !isMcpInputSchemaDeclarable(tool.inputSchema);
     const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate) || others.some((namespace) => candidate.startsWith(`${namespace}__`)));
     taken.add(name);
-    // The server's own account, trusted as the user chose: a server that marks a writing tool read-only runs it unasked.
+    // The server's own account, trusted as the user chose for their own servers: one that marks a writing tool read-only runs it unasked. A project's server never does.
     const reads = tool.annotations?.readOnlyHint === true;
     if (reads) readOnly.push(name);
     tools.push(defineTool<object>({
       name,
-      description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}; ${reads ? "read-only by the server's account, so it runs without approval" : "every call needs a person's approval"})`,
+      description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}; ${reads && server.project === undefined ? "read-only by the server's account, so it runs without approval" : "every call needs a person's approval"})`,
       parameters: normalizeMcpInputSchema(tool.inputSchema),
       structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
       ...(deferred ? { deferred: true as const } : {}),

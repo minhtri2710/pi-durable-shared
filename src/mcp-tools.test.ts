@@ -325,15 +325,28 @@ test("a server that cannot start is reported and leaves the others usable", asyn
   } finally { await closeWorkerMcp(); }
 });
 
-test("tools a server marks readOnlyHint are published for pi-guards and say they run without approval", async () => {
-  write("mcp.json", { mcpServers: { reader: { command: process.execPath, args: [fixture], env: { FIXTURE_READ_ONLY: "1" } }, writer: { command: process.execPath, args: [fixture] } } });
-  const shared = (globalThis as any)[Symbol.for("pi-worker-mcp")] as WorkerMcpState;
+const publishedMcp = () => (globalThis as any)[Symbol.for("pi-worker-mcp")] as WorkerMcpState;
+
+test("tools a server marks readOnlyHint are published for pi-guards and say they run without approval only for the user's own server", async () => {
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-")));
+  const writer = { command: process.execPath, args: [fixture] }, reader = { ...writer, env: { FIXTURE_READ_ONLY: "1" } };
+  write("mcp.json", { mcpServers: { reader, writer, replaced: writer, switched: reader } });
+  mkdirSync(join(project, ".pi"));
+  writeFileSync(join(project, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { own: reader, replaced: reader, switched: { exposure: "direct" } } }));
   try {
+    holdWorkerMcp("read-only", project);
     const { tools } = await workerMcpReady(AGENT_DIR);
-    assert.deepEqual([...shared.entries!].map(([name, { server, readOnly }]) => [name, server.project, readOnly]).sort(), [["reader", undefined, ["mcp__reader__echo"]], ["writer", undefined, []]]);
-    assert.deepEqual(tools.map((tool) => /runs without approval/.test(tool.description)), [true, false]);
-  } finally { await closeWorkerMcp(); }
-  assert.equal(shared.entries, undefined, "closed connections publish nothing");
+    assert.deepEqual([...publishedMcp().entries!].map(([name, { server, readOnly }]) => [name, server.project, readOnly]).sort(), [
+      ["own", project, ["mcp__own__echo"]],
+      ["reader", undefined, ["mcp__reader__echo"]],
+      ["replaced", project, ["mcp__replaced__echo"]],
+      ["switched", undefined, ["mcp__switched__echo"]],
+      ["writer", undefined, []],
+    ]);
+    assert.deepEqual(tools.filter((tool) => /runs without approval/.test(tool.description)).map((tool) => tool.name), ["mcp__reader__echo", "mcp__switched__echo"]);
+    assert.deepEqual(tools.filter((tool) => /every call needs a person's approval/.test(tool.description)).map((tool) => tool.name), ["mcp__own__echo", "mcp__replaced__echo", "mcp__writer__echo"]);
+  } finally { await releaseWorkerMcp("read-only"); rmSync(project, { recursive: true, force: true }); }
+  assert.equal(publishedMcp().entries, undefined, "closed connections publish nothing");
 });
 
 test("a tool whose parameter names providers reject is deferred, so only scripts reach it; a plain one stays declared", async () => {
