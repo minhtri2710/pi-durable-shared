@@ -1,7 +1,7 @@
-import { constants } from "node:fs";
+import { constants, readdirSync, rmSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { VM, VMOptions } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
@@ -51,8 +51,32 @@ const ENV = {
  */
 export type Workspace = { work: string; gitDir: string; scratch: string };
 
-/** Arguments that run host git on `ws` with its metadata named explicitly, so nothing in the edited tree is discovered as a repository. */
-export const workspaceGit = (ws: Workspace, args: string[]) => [`--git-dir=${ws.gitDir}`, `--work-tree=${ws.work}`, ...args];
+/** The sandboxes booted and not yet closed: their guests can write their workspaces. */
+const running = processState("pi-durable-shared.sandboxes", () => new Set<Sandbox>());
+
+/**
+ * Removes every `.git` in the tree under `dir`, following no link. Each is named as git itself opens it, so whatever
+ * spelling the disk takes for that name goes too.
+ */
+function removeRepositories(dir: string) {
+  rmSync(join(dir, ".git"), { recursive: true, force: true });
+  for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isDirectory()) removeRepositories(join(dir, entry.name));
+}
+
+/**
+ * Arguments that run host git on `ws` with its metadata named explicitly. Call it for each git command, right before
+ * running it: git enters a repository nested in the edited tree (a submodule's path is enough) and runs what its
+ * configuration says, so this first removes every `.git` there. It throws while a sandbox of `ws` is booted and not
+ * closed, whose guest could make one again, and for a `gitDir` inside the tree, which the removal would destroy.
+ */
+export function workspaceGit(ws: Workspace, args: string[]) {
+  const work = resolve(ws.work);
+  for (const sandbox of running) if (resolve(sandbox.workspace.work) === work) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
+  const metadata = relative(work, resolve(ws.gitDir));
+  if (metadata !== ".." && !metadata.startsWith(`..${sep}`)) throw new Error(`host git needs the git metadata of ${ws.work} outside it, not in ${ws.gitDir}`);
+  removeRepositories(work);
+  return [`--git-dir=${ws.gitDir}`, `--work-tree=${ws.work}`, ...args];
+}
 
 /** A fresh workspace in `dir`: `repo` checked out at `commit`, without remote, hooks or the metadata in the tree. */
 export async function cloneWorkspace(repo: string, commit: string, dir: string, signal?: AbortSignal): Promise<Workspace> {
@@ -211,6 +235,7 @@ export class Sandbox {
 
   #boot() {
     return this.#vm ??= (async () => {
+      running.add(this);
       const { imagePath, disk } = await guestImage();
       const { createHttpHooks, ReadonlyProvider, RealFSProvider, ShadowProvider, VM } = await gondolin();
       this.#temp = await mkdtemp(join(tmpdir(), "pi-sandbox-"));
@@ -322,7 +347,11 @@ export class Sandbox {
     const vm = this.#vm;
     this.#vm = Promise.reject(new Error("the sandbox is closed"));
     this.#vm.catch(() => undefined);
-    try { await (await vm?.catch(() => undefined))?.close(); }
+    try {
+      await (await vm?.catch(() => undefined))?.close();
+      // Not after a close that failed: the guest may still run.
+      running.delete(this);
+    }
     finally { if (this.#temp) await rm(this.#temp, { recursive: true, force: true }); }
   }
 }

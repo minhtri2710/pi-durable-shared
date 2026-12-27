@@ -83,8 +83,8 @@ test("a sandboxed command edits its workspace but cannot touch git metadata, the
       assert.equal(existsSync(join(f.root, "out.txt")), false);
       assert.equal((await offline.run('test -z "$FAKE_TOKEN"')).code, 0);
       assert.equal((await offline.run('test "$PI_SANDBOX_GUEST" = 1')).code, 0, "the guest is marked; the host is not");
-      assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
     } finally { await offline.close(); delete process.env.FAKE_TOKEN; }
+    assert.equal(execFileSync("git", workspaceGit(f.ws, ["status", "--short"]), { encoding: "utf8" }), "?? b.txt\n", "host git reads the workspace through its metadata");
     const online = new Sandbox(f.ws, { network: true });
     try {
       assert.equal((await online.run("curl -sSf -o /dev/null --max-time 15 https://registry.npmjs.org/-/ping")).code, 0, "network: true reaches public HTTPS");
@@ -138,6 +138,22 @@ test("every caller of close waits for the one that ends the VM", vm, async () =>
     await Promise.all([first, again]);
     assert.equal(closes, 1);
   } finally { release(); await sandbox.close(); VM.prototype.close = close; await f.done(); }
+});
+
+test("host git is refused while a guest can still write the workspace, and runs once every sandbox of it is closed", vm, async () => {
+  const f = await fixture();
+  const one = new Sandbox(f.ws, { network: false }), two = new Sandbox(f.ws, { network: false });
+  try {
+    assert.doesNotThrow(() => workspaceGit(f.ws, ["status"]), "a sandbox that never booted has no guest");
+    await one.run("mkdir -p lib && (setsid sh -c 'while :; do mkdir -p lib/.git; sleep 0.1; done' >/dev/null 2>&1 &)");
+    await two.run("true");
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/);
+    await one.close();
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/, "the other is still open");
+    await two.close();
+    assert.doesNotThrow(() => workspaceGit(f.ws, ["status"]));
+    assert.equal(existsSync(join(f.ws.work, "lib", ".git")), false, "what the closed guest left is gone");
+  } finally { await one.close(); await two.close(); await f.done(); }
 });
 
 test("lines end at LF alone, whatever the chunks, and one that is too long throws", async () => {
