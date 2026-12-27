@@ -165,3 +165,79 @@ test("an open runtime keeps the extension it installed when another pi-durable o
     assert.equal(registry.snapshot().extension(own.name), own);
   } finally { await first.runtime.closeDurableRuntime(ctx, "codemode-kept"); await first.codemode.closeWorkerCodemode(); }
 });
+
+test("scripts of both hosts together never exceed the limit, and all of them finish", async () => {
+  const limit = 2, before = process.env.PI_CODEMODE_MAX_WORKERS;
+  const hosts = [first, second, first, second];
+  // Per script: its gate tool is entered, the gate opens, its codemode call settles.
+  const step = () => { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; };
+  const steps = () => hosts.map(step);
+  const entered = steps(), opened = steps(), settled = steps(), all = step();
+  const running = new Set<number>(), seen = new Set<number>();
+  let calls = 0;
+  /** The host's extension, reporting when each call is made, gets past the queue, and settles. */
+  const watched = (host: Host) => {
+    const extension = host.codemode.workerCodemode();
+    return { ...extension, tools: extension.tools!.map((tool: any) => ({ ...tool, execute(args: any, api: any, context: any) {
+      const id = Number(/id: (\d)/.exec(args.code)![1]);
+      const result = tool.execute(args, new Proxy(api, { get(target, key) {
+        const value = Reflect.get(target, key);
+        if (typeof value !== "function") return value;
+        if (key !== "agent") return value.bind(target);
+        // A script asks for its agent first thing once it has a slot.
+        return (...rest: unknown[]) => { if (!seen.has(id)) { seen.add(id); running.add(id); } return value.apply(target, rest); };
+      } }), context);
+      const done = () => { running.delete(id); settled[id].resolve(); };
+      result.then(done, done);
+      if (++calls === hosts.length) all.resolve();
+      return result;
+    } })) };
+  };
+  const gate = ({ durable }: Host) => durable.defineExtension({
+    name: "gate",
+    tools: [durable.defineTool({
+      name: "gate",
+      description: "waits to be opened",
+      parameters: { type: "object", properties: { id: { type: "number" } } } as never,
+      replay: "safe",
+      async execute(args: any) { entered[args.id].resolve(); await opened[args.id].promise; return { output: [{ type: "text" as const, text: "passed" }] }; },
+    })],
+  });
+  /** Once the microtasks have run, every script that was given a slot has asked for its agent. */
+  const quiet = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const open: [Host, never, string][] = [];
+  process.env.PI_CODEMODE_MAX_WORKERS = String(limit);
+  try {
+    const results: (() => Promise<string>)[] = [];
+    for (const [id, host] of hosts.entries()) {
+      const ctx = context(), name = `codemode-queue-${id}`, extensions = [watched(host), gate(host)] as never[];
+      open.push([host, ctx, name]);
+      const runtime = await host.runtime.getDurableRuntime(ctx, name, extensions);
+      const faux = fauxProvider();
+      runtime.models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode", { code: `return await tools.gate({ id: ${id} })` })], { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+      const model = faux.getModel();
+      const worker = await runtime.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions } }, BACKGROUND_CONTEXT);
+      const submission = await worker.submit({ type: "input", content: "go" }, BACKGROUND_CONTEXT);
+      results.push(async () => {
+        await submission.wait(BACKGROUND_CONTEXT);
+        return JSON.stringify((await worker.entries({ order: "ascending" }, 50, undefined, BACKGROUND_CONTEXT)).items.filter((entry: any) => entry.kind === "pi.tool-result"));
+      });
+    }
+    await all.promise;
+    for (let finished = 0; finished < hosts.length; finished++) {
+      await quiet();
+      assert.equal(running.size, Math.min(limit, hosts.length - finished), `scripts past the queue after ${finished} finished`);
+      const [id] = running;
+      await entered[id].promise;
+      opened[id].resolve();
+      await settled[id].promise;
+    }
+    for (const result of results) assert.match(await result(), /passed/);
+  } finally {
+    for (const step of opened) step.resolve();
+    if (before === undefined) delete process.env.PI_CODEMODE_MAX_WORKERS; else process.env.PI_CODEMODE_MAX_WORKERS = before;
+    for (const [host, ctx, name] of open) await host.runtime.closeDurableRuntime(ctx, name);
+    await first.codemode.closeWorkerCodemode();
+  }
+});
