@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,6 +154,18 @@ test("host git is refused while a guest can still write the workspace, and runs 
     assert.doesNotThrow(() => workspaceGit(f.ws, ["status"]));
     assert.equal(existsSync(join(f.ws.work, "lib", ".git")), false, "what the closed guest left is gone");
   } finally { await one.close(); await two.close(); await f.done(); }
+});
+
+test("host git is refused while a sandbox is open on the same tree under another spelling", vm, async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  try {
+    await sandbox.run("true");
+    const link = join(f.root, "alias");
+    await symlink(f.root, link);
+    const upper = join(f.root, "TASK", "repo");
+    for (const work of [join(link, "task", "repo"), ...existsSync(upper) ? [upper] : []]) assert.throws(() => workspaceGit({ ...f.ws, work }, ["status"]), /close it first/, work);
+  } finally { await sandbox.close(); await f.done(); }
 });
 
 test("after a close that failed, host git is refused because the guest may still run", vm, async () => {

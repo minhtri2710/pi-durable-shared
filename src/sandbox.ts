@@ -1,4 +1,4 @@
-import { chmodSync, constants, lstatSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, constants, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -83,6 +83,15 @@ function removeRepositories(dir: string) {
   for (const folder of folders(dir)) removeRepositories(folder);
 }
 
+/** `path` as the disk spells it, through every link; as written when nothing is there. */
+function realOf(path: string) {
+  try { return realpathSync.native(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return resolve(path);
+  }
+}
+
 /**
  * Arguments that run host git on `ws` with its metadata named explicitly. Call it for each git command, right before
  * running it: git enters a repository nested in the edited tree (a submodule's path is enough) and runs what its
@@ -90,12 +99,12 @@ function removeRepositories(dir: string) {
  * closed, whose guest could make one again, and for a `gitDir` inside the tree, which the removal would destroy.
  */
 export function workspaceGit(ws: Workspace, args: string[]) {
-  const work = resolve(ws.work);
-  const open = [...running].filter((sandbox) => resolve(sandbox.workspace.work) === work);
+  const work = realOf(ws.work);
+  const open = [...running].filter((sandbox) => realOf(sandbox.workspace.work) === work);
   const failed = open.find((sandbox) => sandbox.closeFailure !== undefined);
   if (failed) throw new Error(`host git cannot run on ${ws.work}: closing a sandbox of it failed (${failed.closeFailure}), so its guest may still run`);
   if (open.length) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
-  const metadata = relative(work, resolve(ws.gitDir));
+  const metadata = relative(work, realOf(ws.gitDir));
   if (metadata !== ".." && !metadata.startsWith(`..${sep}`)) throw new Error(`host git needs the git metadata of ${ws.work} outside it, not in ${ws.gitDir}`);
   try { removeRepositories(work); }
   catch (error) { throw new Error(`host git cannot run on ${ws.work}: a nested repository could not be removed, or a folder searched for one (${(error as Error).message})`, { cause: error }); }

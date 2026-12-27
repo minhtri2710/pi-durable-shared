@@ -146,3 +146,26 @@ test("a workspace with its git metadata inside the tree is refused, and the meta
     assert.equal(await readFile(join(inside.gitDir, "HEAD"), "utf8"), "kept");
   } finally { await f.done(); }
 });
+
+/** Other spellings of `path` that open the same folder: through a link, and where the disk allows it in another letter case. */
+async function spellings(root: string, path: string) {
+  const link = join(root, "alias");
+  await symlink(root, link);
+  const upper = join(root, "TASK", path.slice(join(root, "task").length + 1));
+  return [join(link, path.slice(root.length + 1)), ...existsSync(upper) ? [upper] : []];
+}
+
+test("a git metadata folder inside the tree is refused however either is spelled, and stays", async () => {
+  const f = await fixture(async () => {});
+  try {
+    const inside = join(f.ws.work, ".git");
+    await mkdir(inside);
+    await writeFile(join(inside, "HEAD"), "kept");
+    for (const spelled of await spellings(f.root, f.ws.work)) {
+      for (const ws of [{ ...f.ws, work: spelled, gitDir: inside }, { ...f.ws, gitDir: join(spelled, ".git") }]) {
+        assert.throws(() => workspaceGit(ws, ["status"]), /outside it/, `${ws.work} ${ws.gitDir}`);
+        assert.equal(await readFile(join(inside, "HEAD"), "utf8"), "kept");
+      }
+    }
+  } finally { await f.done(); }
+});
