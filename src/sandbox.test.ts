@@ -156,6 +156,20 @@ test("host git is refused while a guest can still write the workspace, and runs 
   } finally { await one.close(); await two.close(); await f.done(); }
 });
 
+test("after a close that failed, host git is refused because the guest may still run", vm, async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  const { VM } = await import("@earendil-works/gondolin");
+  const close = VM.prototype.close;
+  const left: InstanceType<typeof VM>[] = [];
+  try {
+    await sandbox.run("true");
+    VM.prototype.close = async function (this: InstanceType<typeof VM>) { left.push(this); throw new Error("the runner did not stop"); };
+    await assert.rejects(sandbox.close(), /did not stop/);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), (error: Error) => /closing a sandbox of it failed.*the runner did not stop.*its guest may still run/.test(error.message) && !/close it first/.test(error.message));
+  } finally { VM.prototype.close = close; for (const vm of left) await vm.close(); await f.done(); }
+});
+
 test("lines end at LF alone, whatever the chunks, and one that is too long throws", async () => {
   const chunks = (...parts: (string | Buffer)[]) => (async function* () { for (const part of parts) yield Buffer.from(part); })();
   const read = async (stream: AsyncIterable<Buffer>, max?: number) => { const all: string[] = []; for await (const line of readLines(stream, max)) all.push(line); return all; };

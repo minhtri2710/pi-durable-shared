@@ -91,7 +91,10 @@ function removeRepositories(dir: string) {
  */
 export function workspaceGit(ws: Workspace, args: string[]) {
   const work = resolve(ws.work);
-  for (const sandbox of running) if (resolve(sandbox.workspace.work) === work) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
+  const open = [...running].filter((sandbox) => resolve(sandbox.workspace.work) === work);
+  const failed = open.find((sandbox) => sandbox.closeFailure !== undefined);
+  if (failed) throw new Error(`host git cannot run on ${ws.work}: closing a sandbox of it failed (${failed.closeFailure}), so its guest may still run`);
+  if (open.length) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
   const metadata = relative(work, resolve(ws.gitDir));
   if (metadata !== ".." && !metadata.startsWith(`..${sep}`)) throw new Error(`host git needs the git metadata of ${ws.work} outside it, not in ${ws.gitDir}`);
   try { removeRepositories(work); }
@@ -248,6 +251,8 @@ export class Sandbox {
   #vm: Promise<VM> | undefined;
   #temp: string | undefined;
   #closing: Promise<void> | undefined;
+  /** Why `close` could not end the VM, once it has failed. */
+  closeFailure: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
   #ids = 0;
   readonly workspace: Workspace;
@@ -372,6 +377,10 @@ export class Sandbox {
       await (await vm?.catch(() => undefined))?.close();
       // Not after a close that failed: the guest may still run.
       running.delete(this);
+    }
+    catch (error) {
+      this.closeFailure = error instanceof Error ? error.message : String(error);
+      throw error;
     }
     finally { if (this.#temp) await rm(this.#temp, { recursive: true, force: true }); }
   }
