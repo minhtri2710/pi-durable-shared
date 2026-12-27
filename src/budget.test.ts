@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxProvider } from "@earendil-works/pi-ai";
-import { capRequest } from "./budget.ts";
+import { capRequest, outputCapProblem } from "./budget.ts";
 
 const [model] = fauxProvider({ provider: "faux", models: [{ id: "m", cost: { input: 100, output: 100, cacheRead: 10, cacheWrite: 125 } }] }).models;
 const context = (chars: number) => ({ messages: [{ role: "user" as const, content: "x".repeat(chars), timestamp: 0 }] });
@@ -65,4 +65,16 @@ test("systemPrompt is counted on turn 1 (no assistant usage yet) and not double-
   const turn2 = capRequest(noCacheModel!, { messages: turn2Messages, systemPrompt }, undefined, 0.5);
   assert.ok("options" in turn2, "turn 2 fits in $0.50 because systemPrompt is not double-counted");
   assert.equal(turn2.options.maxTokens, 1250);
+});
+
+test("a model whose response would not keep to the output cap is named, by its adapter or its sign-in", async () => {
+  const openai = { api: "openai-responses", provider: "openai", baseUrl: "https://api.openai.com/v1" } as never as typeof model & object;
+  const signedIn = (apiKey: string, baseUrl?: string) => ({ getAuth: async () => ({ auth: { apiKey, baseUrl } }) }) as never;
+  assert.match((await outputCapProblem(signedIn("token"), openai))!, /ChatGPT sign-in/);
+  assert.equal(await outputCapProblem(signedIn("sk-key"), openai), undefined);
+  assert.equal(await outputCapProblem(signedIn("token"), openai, { apiKey: "sk-own" }), undefined);
+  assert.equal(await outputCapProblem(signedIn("token", "https://proxy.example/v1"), openai), undefined);
+  const uncapped = { api: "openai-codex-responses", provider: "openai-codex", compat: { supportsMaxOutputTokens: false } } as never;
+  assert.match((await outputCapProblem(signedIn("sk-key"), uncapped))!, /disables the output cap/);
+  assert.equal(await outputCapProblem(signedIn("token"), model!), undefined);
 });

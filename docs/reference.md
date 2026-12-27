@@ -137,7 +137,7 @@ When every model is cooling down, the one whose cooldown ends first is picked, s
 - Cooldowns are kept in `model-cooldowns.json` in Pi's agent folder, as model names and end times only. Every Pi process reads it at each pick. When the file cannot be written, a process keeps its own cooldowns in memory, and a broken file is replaced.
 - `modelCooldowns()` lists them and `clearModelCooldowns(model)` ends one, or all without a model, for example after you bought more quota.
 
-**`budget`**: `budgetedStream(stream, remaining, onRefuse)` fits every model request into the money left. It limits the answer's length, and does not send a request that leaves room for fewer than 256 output tokens. Sizes are estimates with a 25% margin, at the model's list price.
+**`budget`**: `budgetedStream(stream, remaining, onRefuse)` fits every model request into the money left. It limits the answer's length, and does not send a request that leaves room for fewer than 256 output tokens. Sizes are estimates with a 25% margin, at the model's list price. `outputCapProblem(runtime, model)` says why a model would not keep to that limit: its adapter leaves it out, or OpenAI's ChatGPT sign-in rejects it.
 
 **`isolated-session`**: helpers for a Pi session your extension starts itself. `bridgeRuntime` lets it use the models and sign-ins of the current session, and `emptyLoader` starts it without extensions, skills or project files.
 

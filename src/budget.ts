@@ -1,4 +1,5 @@
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Message, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens, estimateTextTokens, thinkingBudgetForLevel } from "./token-estimate.ts";
 
 /** Pi's input estimate is the last reported count plus 3.5 characters per token for what follows; this margin covers denser text. */
@@ -17,6 +18,21 @@ function worstRates(model: Model<Api>) {
 }
 
 export type Capped = { options: SimpleStreamOptions; maxCostUsd: number } | { refused: string };
+
+/**
+ * Why `model`'s response would not keep to the output cap {@link capRequest} sets, or undefined when it would: its
+ * adapter leaves the cap out by configuration, or rejects it for ChatGPT sign-in.
+ */
+export async function outputCapProblem(runtime: Pick<ModelRuntime, "getAuth">, model: Model<Api>, options?: SimpleStreamOptions): Promise<string | undefined> {
+  if (model.api !== "openai-responses" && model.api !== "openai-codex-responses") return;
+  if ((model.compat as { supportsMaxOutputTokens?: boolean } | undefined)?.supportsMaxOutputTokens === false) return "its adapter disables the output cap";
+  if (model.api !== "openai-responses" || model.provider !== "openai") return;
+  const resolved = await runtime.getAuth(model, { apiKey: options?.apiKey, env: options?.env, signal: options?.signal });
+  const apiKey = options?.apiKey ?? resolved?.auth.apiKey;
+  if ((resolved?.auth.baseUrl ?? model.baseUrl) === "https://api.openai.com/v1" && !apiKey?.startsWith("sk-")) {
+    return "ChatGPT sign-in does not support the output cap; use an OpenAI API key";
+  }
+}
 
 /**
  * Fits one request into `remainingUsd`: refuses it when its estimated input (with {@link INPUT_MARGIN}) at the worst input
