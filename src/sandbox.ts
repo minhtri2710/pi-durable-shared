@@ -1,4 +1,4 @@
-import { constants, readdirSync, rmSync } from "node:fs";
+import { chmodSync, constants, lstatSync, readdirSync, rmSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
@@ -54,13 +54,33 @@ export type Workspace = { work: string; gitDir: string; scratch: string };
 /** The sandboxes booted and not yet closed: their guests can write their workspaces. */
 const running = processState("pi-durable-shared.sandboxes", () => new Set<Sandbox>());
 
+/** The folders in `dir`; a link to a folder is not one. */
+const folders = (dir: string) => readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name));
+
+/** Gives the owner of the folder `dir`, which is no link, what listing it and removing from it take: a guest can leave any mode. */
+function openFolder(dir: string) {
+  const { mode } = lstatSync(dir);
+  // A mode that cannot be changed is left: what then cannot be read or removed says so itself.
+  if ((mode & 0o700) !== 0o700) try { chmodSync(dir, (mode & 0o7777) | 0o700); } catch {}
+}
+
+/** {@link openFolder} on `dir` and every folder under it. */
+function openFolders(dir: string) {
+  openFolder(dir);
+  for (const folder of folders(dir)) openFolders(folder);
+}
+
 /**
  * Removes every `.git` in the tree under `dir`, following no link. Each is named as git itself opens it, so whatever
- * spelling the disk takes for that name goes too.
+ * spelling the disk takes for that name goes too. A folder that cannot be listed is searched as well, as git can still
+ * pass through it, so its owner permissions are restored and stay.
  */
 function removeRepositories(dir: string) {
-  rmSync(join(dir, ".git"), { recursive: true, force: true });
-  for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isDirectory()) removeRepositories(join(dir, entry.name));
+  openFolder(dir);
+  const repository = join(dir, ".git");
+  if (lstatSync(repository, { throwIfNoEntry: false })?.isDirectory()) openFolders(repository);
+  rmSync(repository, { recursive: true, force: true });
+  for (const folder of folders(dir)) removeRepositories(folder);
 }
 
 /**
@@ -74,7 +94,8 @@ export function workspaceGit(ws: Workspace, args: string[]) {
   for (const sandbox of running) if (resolve(sandbox.workspace.work) === work) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
   const metadata = relative(work, resolve(ws.gitDir));
   if (metadata !== ".." && !metadata.startsWith(`..${sep}`)) throw new Error(`host git needs the git metadata of ${ws.work} outside it, not in ${ws.gitDir}`);
-  removeRepositories(work);
+  try { removeRepositories(work); }
+  catch (error) { throw new Error(`host git cannot run on ${ws.work}: a nested repository could not be removed, or a folder searched for one (${(error as Error).message})`, { cause: error }); }
   return [`--git-dir=${ws.gitDir}`, `--work-tree=${ws.work}`, ...args];
 }
 

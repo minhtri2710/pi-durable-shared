@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -79,13 +80,60 @@ test("removing nested repositories follows no link out of the workspace", async 
   } finally { await f.done(); }
 });
 
-test("a nested repository that cannot be removed stops host git", async () => {
+test("a nested repository that cannot be removed stops host git", async (t) => {
   const f = await fixture(async () => {});
   const lib = join(f.ws.work, "lib", "sub");
   try {
     await chmod(lib, 0o555);
+    // As for a folder of another owner: its mode cannot be changed.
+    t.mock.method(fs, "chmodSync", () => { throw Object.assign(new Error("EPERM: operation not permitted, chmod"), { code: "EPERM" }); });
+    syncBuiltinESMExports();
     assert.throws(() => workspaceGit(f.ws, ["status"]), /EACCES|EPERM/);
-  } finally { await chmod(lib, 0o755); await f.done(); }
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /a nested repository could not be removed/);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await chmod(lib, 0o755); await f.done(); }
+});
+
+for (const mode of [0o000, 0o111, 0o444, 0o555]) {
+  test(`a folder of mode ${mode.toString(8)} does not end host git, and its files enter the change`, async () => {
+    const f = await fixture(async () => {});
+    const locked = join(f.ws.work, "locked");
+    try {
+      await mkdir(join(locked, "deep"), { recursive: true });
+      await writeFile(join(locked, "deep", "new.txt"), "new\n");
+      await chmod(join(locked, "deep"), mode);
+      await chmod(locked, mode);
+      await host(f.ws, ["add", "-A"]);
+      assert.match(await host(f.ws, ["diff", "--cached", "--name-only", "HEAD"]), /^locked\/deep\/new\.txt$/m);
+    } finally { await chmod(locked, 0o755); await chmod(join(locked, "deep"), 0o755); await f.done(); }
+  });
+
+  test(`a nested repository below a folder of mode ${mode.toString(8)}, or holding one, is removed`, async () => {
+    const f = await fixture(async () => {});
+    const lib = join(f.ws.work, "lib"), sub = join(lib, "sub"), inside = join(sub, ".git", "locked");
+    try {
+      await mkdir(inside);
+      await writeFile(join(inside, "file"), "x");
+      await chmod(inside, mode);
+      await chmod(lib, mode);
+      await host(f.ws, ["add", "-A"]);
+      await host(f.ws, ["status", "--porcelain"]);
+      assert.equal(existsSync(join(sub, ".git")), false);
+      assert.equal(existsSync(f.ran), false, "the recorder did not run");
+    } finally { await chmod(lib, 0o755); if (existsSync(inside)) await chmod(inside, 0o755); await f.done(); }
+  });
+}
+
+test("no folder outside the workspace has its mode changed, through a link or otherwise", async () => {
+  const f = await fixture(async () => {});
+  const outside = join(f.root, "outside");
+  try {
+    await mkdir(outside);
+    await chmod(outside, 0o500);
+    await symlink(outside, join(f.ws.work, "out"));
+    await symlink(outside, join(f.ws.work, "lib", ".git"));
+    workspaceGit(f.ws, ["status"]);
+    assert.equal((await stat(outside)).mode & 0o777, 0o500);
+  } finally { await chmod(outside, 0o755); await f.done(); }
 });
 
 test("a workspace with its git metadata inside the tree is refused, and the metadata stays", async () => {
