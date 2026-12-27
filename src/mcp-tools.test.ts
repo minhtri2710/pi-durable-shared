@@ -615,10 +615,10 @@ test("a call that fails is labelled with how to recover, keeping the server's ow
 
 test("a disabled worker creates no sandbox, and removes the code mode extension only once one exists", async () => {
   await closeWorkerCodemode();
-  const slot = (globalThis as Record<symbol, { current?: unknown } | undefined>)[Symbol.for("pi-worker-codemode")];
-  assert.equal(slot?.current, undefined);
+  const slot = (globalThis as Record<symbol, { open?: unknown } | undefined>)[Symbol.for("pi-worker-codemode")];
+  assert.equal(slot?.open, undefined);
   assert.deepEqual(codemodeAgent({ enabled: false, only: false }), { tools: [], agent: {} });
-  assert.equal(slot?.current, undefined, "no sandbox for a worker without code mode");
+  assert.equal(slot?.open, undefined, "no sandbox for a worker without code mode");
   const extension = workerCodemode();
   assert.deepEqual(codemodeAgent(undefined), { tools: [], agent: { extensions: { remove: [extension] } } });
   await closeWorkerCodemode();

@@ -161,7 +161,7 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 
 **`worker-extensions`**: `registerWorkerExtension(extension)` offers extra tools to the workers of every host. Its name must start with `workers.ext.`. The function returned withdraws the offer.
 
-**`worker-codemode`**: code mode for workers. At most four scripts run at once, or one per processor core if you have more; `PI_CODEMODE_MAX_WORKERS` changes that. Others wait.
+**`worker-codemode`**: code mode for workers. The process has one sandbox. Each copy of `pi-durable` gets its own extension from `workerCodemode()`, so install the one your own package returns. At most four scripts run at once, or one per processor core if you have more; `PI_CODEMODE_MAX_WORKERS` changes that. Others wait.
 
 **`worker-warming`**: re-sends a worker's last request shortly before the provider forgets it, when that is cheaper than sending it in full later. It follows Pi's `cacheWarming` setting.
 

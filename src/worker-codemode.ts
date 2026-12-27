@@ -46,8 +46,16 @@ function maxWorkers() {
 
 const slots = processState("pi-worker-codemode.queue", () => createSemaphore(maxWorkers));
 
+/**
+ * The one sandbox of the process, and the code mode extension of each copy of pi-durable that asked for one. Each host
+ * package can carry its own copy, and a runtime runs only an extension its own copy built: a signal the extension
+ * defines is unknown to the others. Keyed by the copy's own function, so a module loaded again over the same pi-durable
+ * finds the extension already built.
+ */
+type Open = { sandbox: CodemodeSandbox; inlineBudget: number | undefined; extensions: Map<typeof createCodemodeExtension, Extension<ToolRegistration>> };
+
 // On globalThis, not module-local: a reloaded module must find the sandbox, not make a second.
-const shared = processState("pi-worker-codemode", () => ({} as { current?: { sandbox: CodemodeSandbox; extension: Extension<ToolRegistration> }; holders?: Set<string>; inlineBudget?: () => number | undefined }));
+const shared = processState("pi-worker-codemode", () => ({} as { open?: Open; holders?: Set<string>; inlineBudget?: () => number | undefined }));
 
 /**
  * Sets where the sandbox reads Pi's `codemode.inlineBudget` when it is created: the one setting of Pi's that belongs to
@@ -86,21 +94,23 @@ export function queued(extension: Extension<ToolRegistration>, semaphore: Semaph
   return { ...extension, tools };
 }
 
-/** The code mode extension every runtime installs, over one sandbox per process, created with the budget `configureWorkerCodemode` recorded. */
+/**
+ * The code mode extension every runtime of this copy of pi-durable installs, over the one sandbox of the process,
+ * created with the budget `configureWorkerCodemode` recorded.
+ */
 export function workerCodemode() {
-  shared.current ??= (() => {
-    const inlineBudget = budget();
-    const sandbox = new CodemodeSandbox({ memoryLimitBytes: DEFAULT_HEAP_BYTES });
-    return {
+  const open = shared.open ??= { inlineBudget: budget(), sandbox: new CodemodeSandbox({ memoryLimitBytes: DEFAULT_HEAP_BYTES }), extensions: new Map() };
+  let extension = open.extensions.get(createCodemodeExtension);
+  if (!extension) {
+    const { sandbox, inlineBudget } = open;
+    extension = queued(createCodemodeExtension({
       sandbox,
-      extension: queued(createCodemodeExtension({
-        sandbox,
-        models: false,
-        ...(typeof inlineBudget === "number" && Number.isFinite(inlineBudget) && inlineBudget > 0 ? { inlineBudget: Math.floor(inlineBudget) } : {}),
-      }) as Extension<ToolRegistration>),
-    };
-  })();
-  return shared.current.extension;
+      models: false,
+      ...(typeof inlineBudget === "number" && Number.isFinite(inlineBudget) && inlineBudget > 0 ? { inlineBudget: Math.floor(inlineBudget) } : {}),
+    }) as Extension<ToolRegistration>);
+    open.extensions.set(createCodemodeExtension, extension);
+  }
+  return extension;
 }
 
 /**
@@ -111,14 +121,14 @@ export function workerCodemode() {
  */
 export function codemodeAgent(config: WorkerCodemode | undefined) {
   // Without code mode only an extension a host already installed needs removing; the sandbox is not created for it.
-  if (!config?.enabled) { const installed = shared.current?.extension; return { tools: [] as ToolRegistration[], agent: installed ? { extensions: { remove: [installed] } } : {} }; }
+  if (!config?.enabled) { const installed = shared.open?.extensions.get(createCodemodeExtension); return { tools: [] as ToolRegistration[], agent: installed ? { extensions: { remove: [installed] } } : {} }; }
   const extension = workerCodemode(), tool = codemodeToolOf(extension);
   return { tools: [tool], agent: config.only ? { modelTools: [tool] } : {} };
 }
 
 export async function closeWorkerCodemode() {
-  const closing = shared.current;
-  shared.current = undefined;
+  const closing = shared.open;
+  shared.open = undefined;
   await closing?.sandbox.close();
 }
 /** As `holdWorkerMcp`: `holder` uses the sandbox. */
