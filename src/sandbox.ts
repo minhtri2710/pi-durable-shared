@@ -202,6 +202,7 @@ export async function stopWithLimit(
 export class Sandbox {
   #vm: Promise<VM> | undefined;
   #temp: string | undefined;
+  #closing: Promise<void> | undefined;
   #queue: Promise<unknown> = Promise.resolve();
   #ids = 0;
   readonly workspace: Workspace;
@@ -312,8 +313,12 @@ export class Sandbox {
     return { write, lines: lines(), ended };
   }
 
-  /** Stops the VM and removes its disk; later commands are refused. */
-  async close() {
+  /** Stops the VM and removes its disk; later commands are refused. Every caller waits for the same one close. */
+  close() {
+    return this.#closing ??= this.#close();
+  }
+
+  async #close() {
     const vm = this.#vm;
     this.#vm = Promise.reject(new Error("the sandbox is closed"));
     this.#vm.catch(() => undefined);

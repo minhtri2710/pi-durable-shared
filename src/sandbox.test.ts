@@ -118,6 +118,28 @@ test("a timeout or an abort kills the command's whole process group; output stre
   } finally { await sandbox.close(); await f.done(); }
 });
 
+test("every caller of close waits for the one that ends the VM", vm, async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  const { VM } = await import("@earendil-works/gondolin");
+  const close = VM.prototype.close;
+  let release!: () => void, closes = 0;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    await sandbox.run("true");
+    VM.prototype.close = async function (this: InstanceType<typeof VM>) { closes++; await gate; return close.call(this); };
+    const first = sandbox.close();
+    let second = false;
+    const again = sandbox.close().then(() => { second = true; });
+    // Long enough for a close that does not wait to remove the disk and return; one that waits never does.
+    await Promise.race([again, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+    assert.equal(second, false, "the second caller does not return while the VM runs");
+    release();
+    await Promise.all([first, again]);
+    assert.equal(closes, 1);
+  } finally { release(); await sandbox.close(); VM.prototype.close = close; await f.done(); }
+});
+
 test("lines end at LF alone, whatever the chunks, and one that is too long throws", async () => {
   const chunks = (...parts: (string | Buffer)[]) => (async function* () { for (const part of parts) yield Buffer.from(part); })();
   const read = async (stream: AsyncIterable<Buffer>, max?: number) => { const all: string[] = []; for await (const line of readLines(stream, max)) all.push(line); return all; };
