@@ -11,11 +11,14 @@ import {
   hook,
   createRegistry,
   ProviderDoc,
+  ToolTask,
   type Extension,
   type Harness as DurableHarness,
   type HookApi,
   type Registry,
   type Report,
+  type TaskId,
+  type ToolExecutionApi,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -99,9 +102,84 @@ const WarmingExtension = defineExtension({
 
 /** What a worker's `bash` call with no `timeout` gets, in seconds. */
 const WORKER_BASH_TIMEOUT_SECONDS = 600;
-const BASH_TIMEOUT_NOTE = ` With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; pass a larger timeout for a longer one, or run it with pi-background when that tool is available.`;
+/** The longest a worker's `bash` call runs, in seconds: a larger `timeout`, most often milliseconds meant, is lowered to it. */
+const WORKER_BASH_MAX_TIMEOUT_SECONDS = 3600;
+/** How much of its output's end a script's timeout error holds, in characters. */
+const WORKER_BASH_ERROR_OUTPUT_CHARS = 8000;
+const PI_BACKGROUND_HINT = "run longer work with pi-background when that tool is available";
+const BASH_TIMEOUT_NOTE = ` The timeout is in seconds. With no timeout a command is stopped after ${WORKER_BASH_TIMEOUT_SECONDS} seconds; the maximum is ${WORKER_BASH_MAX_TIMEOUT_SECONDS} seconds, and a larger timeout is lowered to it; ${PI_BACKGROUND_HINT}.`;
 
-const BASH_TIMEOUT_PARAM_DESCRIPTION = `Timeout in seconds (optional, defaults to ${WORKER_BASH_TIMEOUT_SECONDS} seconds)`;
+const BASH_TIMEOUT_PARAM_DESCRIPTION = `Timeout in seconds, not milliseconds (optional, defaults to ${WORKER_BASH_TIMEOUT_SECONDS} seconds, at most ${WORKER_BASH_MAX_TIMEOUT_SECONDS})`;
+
+/** The lowered timeouts of a call's nested `bash` calls, for its own result: a script gets their values, not their diagnostics. */
+const LoweredTimeoutsDoc = defineDoc<{ calls: number; largest: number }>({
+  kind: "pi.shared.lowered-timeouts",
+  version: 1,
+  scope: "task",
+  initial: () => ({ calls: 0, largest: 0 }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase > 32,
+});
+
+/** The task of the call that made this one, as a script's calls are made; undefined for a call of the model. */
+async function parentTask(api: ToolExecutionApi, context: Context) {
+  const input = (await api.getTask(api.taskId, context))?.input as { kind?: string; parent?: TaskId } | undefined;
+  return input?.kind === "nested" ? input.parent : undefined;
+}
+
+/**
+ * The error of a script's `bash` call that timed out: a script gets nothing of a failed call but its error. The first and
+ * last line are `timedOut` alone, for whoever reads only one end; the output between them is the command's, not ours.
+ */
+function timeoutMessage(timedOut: string, notice: string | undefined, fullOutput: string | undefined, retained: { text: string; truncated: boolean }) {
+  let text = retained.text.trimEnd();
+  const cut = retained.truncated || text.length > WORKER_BASH_ERROR_OUTPUT_CHARS;
+  // Not from the middle of a character written as two code units.
+  if (text.length > WORKER_BASH_ERROR_OUTPUT_CHARS) text = text.slice(-WORKER_BASH_ERROR_OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/, "");
+  const output = text === "" && !cut ? "No output." : `${cut ? "The end of the output (earlier output was cut):" : "Output:"}\n${text}`;
+  return [timedOut, notice, fullOutput, output, "", timedOut].filter((line) => line !== undefined).join("\n");
+}
+
+type ShellTool = ToolRegistration & { execute(args: any, api: any, context: any): Promise<any> };
+
+/** `bash` with the worker's default and maximum timeout, and a script's timeout error holding the output. */
+async function workerBash(tool: ShellTool, args: { timeout?: number }, api: ToolExecutionApi, context: Context) {
+  const asked = args.timeout;
+  // What is not a finite number of seconds is the tool's to refuse.
+  const lowered = asked !== undefined && Number.isFinite(asked) && asked > WORKER_BASH_MAX_TIMEOUT_SECONDS;
+  const timeout = lowered ? WORKER_BASH_MAX_TIMEOUT_SECONDS : asked ?? WORKER_BASH_TIMEOUT_SECONDS;
+  const notice = lowered ? `The timeout is in seconds: ${asked} was asked, the maximum of ${WORKER_BASH_MAX_TIMEOUT_SECONDS} was used; ${PI_BACKGROUND_HINT}.` : undefined;
+  if (notice) {
+    api.diagnostic({ severity: "warn", code: "timeout_lowered", message: notice });
+    const parent = await parentTask(api, context);
+    if (parent !== undefined) await api.commit(async (tx) => {
+      const doc = await tx.doc(LoweredTimeoutsDoc, parent);
+      doc.calls++;
+      doc.largest = Math.max(doc.largest, asked!);
+    }, context);
+  }
+  let fullOutput: string | undefined;
+  const watched = Object.create(api, { diagnostic: { value: (diagnostic: Parameters<ToolExecutionApi["diagnostic"]>[0]) => {
+    if (diagnostic.code === "full_output") fullOutput = diagnostic.message;
+    api.diagnostic(diagnostic);
+  } } }) as ToolExecutionApi;
+  try { return await tool.execute({ ...args, timeout }, watched, context); }
+  catch (error) {
+    const timedOut = `Command timed out after ${timeout} seconds`;
+    // A call of the model already shows the output and the path beside its error.
+    if (!(error instanceof Error) || error.message !== timedOut || await parentTask(api, context) === undefined) throw error;
+    throw new Error(timeoutMessage(timedOut, notice, fullOutput, api.retainedOutput()), { cause: error });
+  }
+}
+
+/** Says on a call's result that nested `bash` calls of it had their timeout lowered. */
+const LoweredTimeoutsHook = hook(ToolTask, {
+  afterTool: async (_call, result, api, context) => {
+    const lowered = await api.snapshot(LoweredTimeoutsDoc, api.taskId, context);
+    if (!lowered?.calls) return undefined;
+    const message = `tools.bash: the timeout is in seconds; ${lowered.calls} call(s) asked for up to ${lowered.largest}, the maximum of ${WORKER_BASH_MAX_TIMEOUT_SECONDS} was used; ${PI_BACKGROUND_HINT}.`;
+    return { ...result, diagnostics: [...(result.diagnostics ?? []), { severity: "warn" as const, code: "timeout_lowered", message }] };
+  },
+});
 
 function withWorkerBashTimeoutSchema(parameters: ToolRegistration["parameters"]): ToolRegistration["parameters"] {
   const schema = parameters as { properties?: Record<string, Record<string, unknown>> } | undefined;
@@ -115,22 +193,23 @@ function withWorkerBashTimeoutSchema(parameters: ToolRegistration["parameters"])
   } as ToolRegistration["parameters"];
 }
 
-/** The coding tools with `bash` defaulting to `WORKER_BASH_TIMEOUT_SECONDS` (an explicit `timeout` is validated and used as given) and `read` described as `readDescription` says. */
+/** The coding tools with `bash` as `workerBash` runs it and `read` described as `readDescription` says. */
 function forWorkers(extension: Extension<ToolRegistration>): Extension<ToolRegistration> {
   return {
     ...extension,
+    hooks: [...(extension.hooks ?? []), LoweredTimeoutsHook],
     tools: extension.tools?.map((tool) => tool.name === "read" ? { ...tool, description: readDescription(tool.description) } : tool.name !== "bash" ? tool : {
       ...tool,
       description: tool.description + BASH_TIMEOUT_NOTE,
       parameters: withWorkerBashTimeoutSchema(tool.parameters),
-      execute: (args: any, api: any, context: any) => tool.execute({ ...args, timeout: args.timeout ?? WORKER_BASH_TIMEOUT_SECONDS }, api, context),
+      execute: (args: any, api: any, context: any) => workerBash(tool as ShellTool, args, api, context),
     }),
   };
 }
 
 /** Built-in coding tools (`read`, `write`, `edit`, `bash`) with pi-durable 1.11.0's lightweight WASM image
- * processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, and `read` has the
- * description `readDescription` gives. */
+ * processor (pi-images); `bash` times out after 10 minutes unless the call passes a `timeout`, at most an hour, and
+ * `read` has the description `readDescription` gives. */
 export async function workerCodingTools(): Promise<Extension<ToolRegistration>> {
   // A failed build is not kept: the next call tries again.
   return codingTools.built ??= createNodePiImages()

@@ -150,7 +150,7 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 - Work is saved in a database beside the session file, readable only by its owner. A session without a folder keeps it in memory.
 - One Pi process at a time can open it. A second one gets an error.
 - Timings and identifiers, never message text, are kept for seven days in a second file. `durableTraces` in `session-store` prints them.
-- A worker's `bash` command stops after 10 minutes unless the call sets a `timeout`.
+- A worker's `bash` command stops after 10 minutes unless the call sets a `timeout`, in seconds. No command runs longer than 3600 seconds: a larger `timeout` is lowered to that, and the result says so. When a script's command times out, the error holds the end of the output (at most 8000 characters) and, if the output was saved to a file, its path.
 - `flushDurableUsage` adds the workers' tokens and cost to the Pi session, without counting any twice.
 
 **`worker-host`**: call `configureWorkerHost(pi)` when your extension loads, `holdWorkers` before opening a runtime, and `closeWorkerHost` when the session ends. Connections close when the last session using them lets go.
