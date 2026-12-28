@@ -1,4 +1,4 @@
-import { chmodSync, constants, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, constants, existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -114,6 +114,7 @@ export function workspaceGit(ws: Workspace, args: string[]) {
   if (open.length) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
   const metadata = relative(work, realOf(ws.gitDir));
   if (metadata !== ".." && !metadata.startsWith(`..${sep}`)) throw new Error(`host git needs the git metadata of ${ws.work} outside it, not in ${ws.gitDir}`);
+  if (!existsSync(work)) throw new Error(`host git cannot run on ${ws.work}: there is no folder there`);
   try { removeRepositories(work, args[0] === "add"); }
   catch (error) { throw new Error(`host git cannot run on ${ws.work}: a nested repository could not be removed, or a folder searched for one (${(error as Error).message})`, { cause: error }); }
   return [`--git-dir=${ws.gitDir}`, `--work-tree=${ws.work}`, ...args];

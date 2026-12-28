@@ -194,3 +194,10 @@ test("a file of mode 000 does not end git add, and enters the change; a link's t
     assert.equal((await stat(outside)).mode & 0o777, 0o000);
   } finally { await chmod(outside, 0o644); await f.done(); }
 });
+
+test("host git on a tree that is not there says so", async () => {
+  const f = await fixture(async () => {});
+  try {
+    assert.throws(() => workspaceGit({ ...f.ws, work: join(f.root, "none") }, ["status"]), (error: Error) => /there is no folder there/.test(error.message) && !/nested repository/.test(error.message));
+  } finally { await f.done(); }
+});
