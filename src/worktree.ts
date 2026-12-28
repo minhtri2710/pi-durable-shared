@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { run as runCommand } from "./command.ts";
 import { processState } from "./process-state.ts";
@@ -14,6 +14,12 @@ async function inTurn(key: string, work: () => Promise<void>) {
   try { await next; } finally { if (creating.get(key) === next) creating.delete(key); }
 }
 
+/** Refuses a link at `path`: a repository can commit one, and what is made through it lands wherever it points. */
+async function refuseLink(path: string) {
+  const found = await lstat(path).catch((error) => { if (error.code !== "ENOENT") throw error; });
+  if (found?.isSymbolicLink()) throw new Error(`${path} is a symbolic link, and no worktree is made through one: remove it, or put a real folder in its place`);
+}
+
 /**
  * Makes and returns the directory of `host`'s worktrees, `<repo>/.pi/worktrees/<host>`, for the checkout at `top`. It is in the
  * main checkout also when `top` is a linked one, whose removal would take worktrees inside it along. A .gitignore keeps
@@ -24,7 +30,8 @@ export async function worktreesDir(top: string, host: string, signal?: AbortSign
   if (found.code !== 0) throw new Error(`git rev-parse failed (${found.code})${found.stderr?.trim() ? `: ${found.stderr.trim()}` : ""}`);
   const common = found.output.trim();
   // A submodule's or a bare repository's git directory is in no checkout of its own.
-  const root = join(basename(common) === ".git" ? dirname(common) : top, ".pi", "worktrees"), base = join(root, host);
+  const dot = join(basename(common) === ".git" ? dirname(common) : top, ".pi"), root = join(dot, "worktrees"), base = join(root, host);
+  for (const path of [dot, root, base]) await refuseLink(path);
   try {
     await mkdir(base, { recursive: true });
     await writeFile(join(root, ".gitignore"), "*\n", { flag: "wx" }).catch((error) => { if (error.code !== "EEXIST") throw error; });
@@ -69,6 +76,7 @@ export async function createWorktree(cwd: string, host: string, name: string, no
     const result = await runCommand("git", args, { cwd: top, timeoutMs: GIT_TIMEOUT_MS, maxBytes: GIT_MAX_BYTES });
     if (result.code !== 0) throw new Error(`git ${args[0]} failed (${result.code})`);
   };
+  await refuseLink(path);
   const inTree = join(path, relative(top, here));
   // One call at a time for a name: git takes an empty directory, so a second could check out into the one the first had
   // just claimed, and the first would then remove that checkout.

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorktree } from "./worktree.ts";
@@ -142,4 +142,18 @@ test("of two calls that overlap on one name, one succeeds and keeps its checkout
     assert.equal(existsSync(join(made[0]!.path, "pkg", "a.txt")), true);
     await made[0]!.undo();
   } finally { process.env.PATH = path; writeFileSync(release, ""); }
+});
+
+test("no worktree is made through a link on the way to it", async () => {
+  for (const [i, linked] of [".pi", ".pi/worktrees", ".pi/worktrees/swarm", ".pi/worktrees/swarm/w"].entries()) {
+    const own = join(root, `linked-${i}`), outside = join(root, `linked-${i}-outside`);
+    mkdirSync(own); mkdirSync(outside);
+    git(own, "init", "-q");
+    git(own, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "chore: first", "--allow-empty");
+    mkdirSync(dirname(join(own, linked)), { recursive: true });
+    symlinkSync(outside, join(own, linked));
+    await assert.rejects(createWorktree(own, "swarm", "w"), /is a symbolic link/, linked);
+    assert.deepEqual(readdirSync(outside), [], linked);
+    assert.equal(git(own, "branch", "--list", "swarm/w"), "", linked);
+  }
 });
