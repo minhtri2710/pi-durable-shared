@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,6 +166,25 @@ test("host git is refused while a sandbox is open on the same tree under another
     const upper = join(f.root, "TASK", "repo");
     for (const work of [join(link, "task", "repo"), ...existsSync(upper) ? [upper] : []]) assert.throws(() => workspaceGit({ ...f.ws, work }, ["status"]), /close it first/, work);
   } finally { await sandbox.close(); await f.done(); }
+});
+
+test("an open sandbox whose parent folder was locked or replaced does not stop host git on another tree", vm, async () => {
+  const f = await fixture(), other = await fixture();
+  const sandbox = new Sandbox(other.ws, { network: false });
+  const parent = join(other.root, "task"), aside = join(other.root, "aside");
+  try {
+    await sandbox.run("true");
+    await chmod(parent, 0o000);
+    assert.doesNotThrow(() => workspaceGit(f.ws, ["status"]));
+    assert.throws(() => workspaceGit(other.ws, ["status"]), /EACCES|close it first/);
+    await chmod(parent, 0o755);
+    await rename(parent, aside);
+    await writeFile(parent, "");
+    assert.doesNotThrow(() => workspaceGit(f.ws, ["status"]));
+    assert.throws(() => workspaceGit(other.ws, ["status"]), /ENOTDIR|close it first/);
+    await rm(parent);
+    await rename(aside, parent);
+  } finally { await chmod(parent, 0o755).catch(() => {}); await sandbox.close(); await f.done(); await other.done(); }
 });
 
 test("after a close that failed, host git is refused because the guest may still run", vm, async () => {

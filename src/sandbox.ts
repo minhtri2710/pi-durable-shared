@@ -101,7 +101,11 @@ function realOf(path: string): string {
  */
 export function workspaceGit(ws: Workspace, args: string[]) {
   const work = realOf(ws.work);
-  const open = [...running].filter((sandbox) => realOf(sandbox.workspace.work) === work);
+  const open = [...running].filter((sandbox) => {
+    // No guest writes through a path that cannot be resolved; as written it may still be this tree's.
+    try { return realOf(sandbox.workspace.work) === work; }
+    catch { return resolve(sandbox.workspace.work) === work; }
+  });
   const failed = open.find((sandbox) => sandbox.closeFailure !== undefined);
   if (failed) throw new Error(`host git cannot run on ${ws.work}: closing a sandbox of it failed (${failed.closeFailure}), so its guest may still run`);
   if (open.length) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
