@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, symlinkSync } from "node:fs";
+import fs, { existsSync, rmSync, symlinkSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -253,6 +254,54 @@ test("a sandbox of an older copy of this package is not passed over when its pat
     await rm(link);
     assert.throws(() => workspaceGit(f.ws, ["status"]), /ENOENT/);
   } finally { running.delete(older); await f.done(); }
+});
+
+test("a later folder given the number of a sandbox's removed tree is not taken for it", vm, async (t) => {
+  const f = await fixture(), other = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  const { VM } = await import("@earendil-works/gondolin");
+  const close = VM.prototype.close;
+  const left: InstanceType<typeof VM>[] = [];
+  // Linux file systems give the number of a removed folder to a new one, unless something still holds it open.
+  // A Mac's does not, so here the other tree is made to report that number whenever nothing holds the removed one.
+  const real = { open: fs.openSync, close: fs.closeSync, stat: fs.statSync };
+  const holders = new Set<number>();
+  try {
+    t.mock.method(fs, "openSync", (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => { const fd = real.open(path, flags, mode); if (path === f.ws.work) holders.add(fd); return fd; });
+    t.mock.method(fs, "closeSync", (fd: number) => { holders.delete(fd); real.close(fd); });
+    syncBuiltinESMExports();
+    await sandbox.run("true");
+    const removed = real.stat(f.ws.work, { bigint: true });
+    await rm(f.ws.work, { recursive: true });
+    t.mock.method(fs, "statSync", (path: fs.PathLike, options?: fs.StatSyncOptions) => path === other.ws.work && !holders.size ? removed : real.stat(path, options));
+    syncBuiltinESMExports();
+    assert.doesNotThrow(() => workspaceGit(other.ws, ["status"]), "while the sandbox is open");
+    VM.prototype.close = async function (this: InstanceType<typeof VM>) { left.push(this); throw new Error("the runner did not stop"); };
+    await assert.rejects(sandbox.close(), /did not stop/);
+    assert.doesNotThrow(() => workspaceGit(other.ws, ["status"]), "after its close failed");
+    await mkdir(f.ws.work);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /closing a sandbox of it failed/);
+  } finally {
+    t.mock.restoreAll(); syncBuiltinESMExports();
+    VM.prototype.close = close; for (const vm of left) await vm.close();
+    await sandbox.close().catch(() => {}); await f.done(); await other.done();
+  }
+});
+
+test("a sandbox that closed holds its tree open no longer", vm, async (t) => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  const real = { open: fs.openSync, close: fs.closeSync };
+  const holders = new Set<number>();
+  try {
+    t.mock.method(fs, "openSync", (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => { const fd = real.open(path, flags, mode); if (path === f.ws.work) holders.add(fd); return fd; });
+    t.mock.method(fs, "closeSync", (fd: number) => { holders.delete(fd); real.close(fd); });
+    syncBuiltinESMExports();
+    await sandbox.run("true");
+    assert.equal(holders.size, 1);
+    await sandbox.close();
+    assert.equal(holders.size, 0);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await sandbox.close(); await f.done(); }
 });
 
 test("after a close that failed, host git is refused because the guest may still run", vm, async () => {

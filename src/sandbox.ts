@@ -1,4 +1,4 @@
-import { chmodSync, constants, existsSync, lstatSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { type BigIntStats, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -99,8 +99,10 @@ function realOf(path: string): string {
 /** Which folder is at `path`, the same one after a rename; undefined when none is. */
 function folderAt(path: string) {
   const found = statSync(path, { bigint: true, throwIfNoEntry: false });
-  return found && `${found.dev}:${found.ino}`;
+  return found && folderId(found);
 }
+
+const folderId = ({ dev, ino }: BigIntStats) => `${dev}:${ino}`;
 
 /**
  * Arguments that run host git on `ws` with its metadata named explicitly. Call it for each git command, right before
@@ -278,6 +280,8 @@ export class Sandbox {
   /** The folder the guest was given as `work`, from boot on: its real path, and which folder on the disk it was. */
   tree: string | undefined;
   folder: string | undefined;
+  /** Open on that folder for as long as the sandbox is in `running`: a file system gives a later folder no number still held. */
+  #held: number | undefined;
   /** Why `close` could not end the VM, once it has failed. */
   closeFailure: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
@@ -290,7 +294,9 @@ export class Sandbox {
     return this.#vm ??= (async () => {
       // Recorded once and mounted as recorded: what the path as written leads to can change while the sandbox is open.
       const tree = this.tree = realOf(this.workspace.work);
-      this.folder = folderAt(tree);
+      // A folder that cannot be opened is compared without being held: host git is then refused too often, not too rarely.
+      try { this.#held = openSync(tree, constants.O_RDONLY | constants.O_DIRECTORY); } catch {}
+      this.folder = this.#held === undefined ? folderAt(tree) : folderId(fstatSync(this.#held, { bigint: true }));
       running.add(this);
       const { imagePath, disk } = await guestImage();
       const { createHttpHooks, ReadonlyProvider, RealFSProvider, ShadowProvider, VM } = await gondolin();
@@ -407,6 +413,7 @@ export class Sandbox {
       await (await vm?.catch(() => undefined))?.close();
       // Not after a close that failed: the guest may still run.
       running.delete(this);
+      if (this.#held !== undefined) closeSync(this.#held);
     }
     catch (error) {
       this.closeFailure = error instanceof Error ? error.message : String(error);
