@@ -225,6 +225,21 @@ test("a link changed while a sandbox boots does not move the tree its guest writ
   } finally { await sandbox.close(); await f.done(); }
 });
 
+test("a tree renamed while its sandbox is open is still refused, and so is a folder put in its place", vm, async () => {
+  const f = await fixture();
+  const sandbox = new Sandbox(f.ws, { network: false });
+  const moved = join(f.root, "moved");
+  try {
+    await sandbox.run("true");
+    await rename(f.ws.work, moved);
+    assert.equal((await sandbox.run("touch made")).code, 0);
+    assert.equal(existsSync(join(moved, "made")), true, "the guest writes the folder, wherever it is moved to");
+    assert.throws(() => workspaceGit({ ...f.ws, work: moved }, ["status"]), /close it first/);
+    await mkdir(f.ws.work);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/);
+  } finally { await sandbox.close(); await f.done(); }
+});
+
 // An older copy of this package, which a /reload or another installed package leaves in the same process, records no tree.
 test("a sandbox of an older copy of this package is not passed over when its path is lost", async () => {
   const f = await fixture();

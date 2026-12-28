@@ -1,4 +1,4 @@
-import { chmodSync, constants, existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, constants, existsSync, lstatSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -96,6 +96,12 @@ function realOf(path: string): string {
   }
 }
 
+/** Which folder is at `path`, the same one after a rename; undefined when none is. */
+function folderAt(path: string) {
+  const found = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return found && `${found.dev}:${found.ino}`;
+}
+
 /**
  * Arguments that run host git on `ws` with its metadata named explicitly. Call it for each git command, right before
  * running it: git enters a repository nested in the edited tree (a submodule's path is enough) and runs what its
@@ -104,13 +110,11 @@ function realOf(path: string): string {
  */
 export function workspaceGit(ws: Workspace, args: string[]) {
   const work = realOf(ws.work);
-  const open = [...running].filter((sandbox) => {
-    // An older copy of this package records no tree: then its path must still resolve, or host git stops.
-    const tree = sandbox.tree ?? realpathSync.native(sandbox.workspace.work);
-    try { return realOf(tree) === work; }
-    // The lost tree of another sandbox stops nothing.
-    catch { return tree === work; }
-  });
+  const folder = folderAt(work);
+  // By path, for another folder put where the tree was; by folder, as the guest goes on writing a tree that is moved.
+  // An older copy of this package records neither: then its path must still resolve, or host git stops.
+  const open = [...running].filter((sandbox) => (sandbox.tree ?? realpathSync.native(sandbox.workspace.work)) === work
+    || (folder !== undefined && sandbox.folder === folder));
   const failed = open.find((sandbox) => sandbox.closeFailure !== undefined);
   if (failed) throw new Error(`host git cannot run on ${ws.work}: closing a sandbox of it failed (${failed.closeFailure}), so its guest may still run`);
   if (open.length) throw new Error(`host git cannot run on ${ws.work} while a sandbox of it is open: close it first`);
@@ -271,8 +275,9 @@ export class Sandbox {
   #vm: Promise<VM> | undefined;
   #temp: string | undefined;
   #closing: Promise<void> | undefined;
-  /** The real path of the folder the guest was given as `work`, from boot on. */
+  /** The folder the guest was given as `work`, from boot on: its real path, and which folder on the disk it was. */
   tree: string | undefined;
+  folder: string | undefined;
   /** Why `close` could not end the VM, once it has failed. */
   closeFailure: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
@@ -285,6 +290,7 @@ export class Sandbox {
     return this.#vm ??= (async () => {
       // Recorded once and mounted as recorded: what the path as written leads to can change while the sandbox is open.
       const tree = this.tree = realOf(this.workspace.work);
+      this.folder = folderAt(tree);
       running.add(this);
       const { imagePath, disk } = await guestImage();
       const { createHttpHooks, ReadonlyProvider, RealFSProvider, ShadowProvider, VM } = await gondolin();
