@@ -8,7 +8,7 @@ import type { DurableRuntime } from "./durable-runtime.ts";
 export const plain = (text: string) => text.split("\n").map(replaceControlCharacters).join("\n");
 
 /** `text` on one line of at most `max` characters, control characters removed. */
-export const preview = (text: string, max = 160) => { const flat = replaceControlCharacters(text.replace(/\s+/g, " ").trim()); return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat; };
+export const preview = (text: string, max = 160) => { const flat = replaceControlCharacters(text.replace(/\s+/g, " ").trim()); return flat.length > max ? `${flat.slice(0, max - 3).replace(/[\uD800-\uDBFF]$/, "")}...` : flat; };
 
 /** A duration for a status line: `45s`, `3m12s`, `1h05m`; a negative one is `0s`. */
 export function formatElapsed(ms: number): string {

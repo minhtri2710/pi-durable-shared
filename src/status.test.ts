@@ -88,3 +88,10 @@ test("trackStatus passes a component factory in tui mode and string[] in non-tui
   assert.equal(rpcUi.rawWidgets.at(-1), undefined);
   stopStatus(rpcHolder, view(), rpcUi.ui);
 });
+
+test("preview cuts no surrogate pair in half", () => {
+  for (const before of [5, 6]) {
+    const cut = preview("a".repeat(before) + "\u{1F600}".repeat(4), 10);
+    assert.ok(!/\p{Cs}/u.test(cut) && cut.length <= 10 && cut.endsWith("..."), JSON.stringify(cut));
+  }
+});
