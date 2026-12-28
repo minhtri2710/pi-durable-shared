@@ -1,7 +1,7 @@
 import { chmodSync, constants, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { access, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { VM, VMOptions } from "@earendil-works/gondolin";
 import { type Exec, git } from "./command.ts";
@@ -83,12 +83,13 @@ function removeRepositories(dir: string) {
   for (const folder of folders(dir)) removeRepositories(folder);
 }
 
-/** `path` as the disk spells it, through every link; as written when nothing is there. */
-function realOf(path: string) {
+/** `path` as the disk spells it, through every link; what is not there yet keeps its name under what its parent is. */
+function realOf(path: string): string {
   try { return realpathSync.native(path); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return resolve(path);
+    const full = resolve(path);
+    return dirname(full) === full ? full : join(realOf(dirname(full)), basename(full));
   }
 }
 

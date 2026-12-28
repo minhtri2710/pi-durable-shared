@@ -169,3 +169,13 @@ test("a git metadata folder inside the tree is refused however either is spelled
     }
   } finally { await f.done(); }
 });
+
+test("a git metadata folder that does not exist yet is refused inside a tree reached through a link", async () => {
+  const f = await fixture(async () => {});
+  try {
+    const link = join(f.root, "alias");
+    await symlink(f.root, link);
+    const work = join(link, f.ws.work.slice(f.root.length + 1));
+    for (const gitDir of [join(work, "meta"), join(work, "deeper", "meta")]) assert.throws(() => workspaceGit({ ...f.ws, work, gitDir }, ["init"]), /outside it/, gitDir);
+  } finally { await f.done(); }
+});
