@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { processState } from "./process-state.ts";
 import { cloneWorkspace, readLines, Sandbox, sandboxProblem, stopWithLimit, workspaceGit } from "./sandbox.ts";
 
 /** These tests boot a microVM, which cannot nest: inside the sandbox's own guest (marked by the variable only it sets) they skip. */
@@ -185,6 +186,58 @@ test("an open sandbox whose parent folder was locked or replaced does not stop h
     await rm(parent);
     await rename(aside, parent);
   } finally { await chmod(parent, 0o755).catch(() => {}); await sandbox.close(); await f.done(); await other.done(); }
+});
+
+const lost = {
+  "its parent is locked": async (gate: string) => { await chmod(gate, 0o000); },
+  "a file has replaced the link": async (gate: string) => { await rm(join(gate, "link")); await writeFile(join(gate, "link"), ""); },
+  "the link is removed": async (gate: string) => { await rm(join(gate, "link")); },
+};
+for (const [how, lose] of Object.entries(lost)) {
+  test(`a sandbox opened through a link still refuses host git on its tree when ${how}`, vm, async () => {
+    const f = await fixture();
+    const gate = join(f.root, "gate");
+    await mkdir(gate);
+    await symlink(join(f.root, "task"), join(gate, "link"));
+    const sandbox = new Sandbox({ ...f.ws, work: join(gate, "link", "repo") }, { network: false });
+    try {
+      await sandbox.run("true");
+      await lose(gate);
+      assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/);
+    } finally { await chmod(gate, 0o755); await sandbox.close(); await f.done(); }
+  });
+}
+
+test("a link changed while a sandbox boots does not move the tree its guest writes", vm, async () => {
+  const f = await fixture();
+  const link = join(f.root, "link"), elsewhere = join(f.root, "elsewhere");
+  await mkdir(join(elsewhere, "repo"), { recursive: true });
+  await symlink(join(f.root, "task"), link);
+  const sandbox = new Sandbox({ ...f.ws, work: join(link, "repo") }, { network: false });
+  try {
+    const ran = sandbox.run("touch made");
+    await new Promise(setImmediate);
+    rmSync(link);
+    symlinkSync(elsewhere, link);
+    assert.equal((await ran).code, 0);
+    assert.equal(existsSync(join(f.ws.work, "made")), true);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/);
+  } finally { await sandbox.close(); await f.done(); }
+});
+
+// An older copy of this package, which a /reload or another installed package leaves in the same process, records no tree.
+test("a sandbox of an older copy of this package is not passed over when its path is lost", async () => {
+  const f = await fixture();
+  const running = processState("pi-durable-shared.sandboxes", () => new Set<object>());
+  const link = join(f.root, "link");
+  const older = { workspace: { ...f.ws, work: join(link, "repo") } };
+  try {
+    await symlink(join(f.root, "task"), link);
+    running.add(older);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /close it first/);
+    await rm(link);
+    assert.throws(() => workspaceGit(f.ws, ["status"]), /ENOENT/);
+  } finally { running.delete(older); await f.done(); }
 });
 
 test("after a close that failed, host git is refused because the guest may still run", vm, async () => {

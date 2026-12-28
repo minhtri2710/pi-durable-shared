@@ -105,9 +105,11 @@ function realOf(path: string): string {
 export function workspaceGit(ws: Workspace, args: string[]) {
   const work = realOf(ws.work);
   const open = [...running].filter((sandbox) => {
-    // No guest writes through a path that cannot be resolved; as written it may still be this tree's.
-    try { return realOf(sandbox.workspace.work) === work; }
-    catch { return resolve(sandbox.workspace.work) === work; }
+    // An older copy of this package records no tree: then its path must still resolve, or host git stops.
+    const tree = sandbox.tree ?? realpathSync.native(sandbox.workspace.work);
+    try { return realOf(tree) === work; }
+    // The lost tree of another sandbox stops nothing.
+    catch { return tree === work; }
   });
   const failed = open.find((sandbox) => sandbox.closeFailure !== undefined);
   if (failed) throw new Error(`host git cannot run on ${ws.work}: closing a sandbox of it failed (${failed.closeFailure}), so its guest may still run`);
@@ -269,6 +271,8 @@ export class Sandbox {
   #vm: Promise<VM> | undefined;
   #temp: string | undefined;
   #closing: Promise<void> | undefined;
+  /** The real path of the folder the guest was given as `work`, from boot on. */
+  tree: string | undefined;
   /** Why `close` could not end the VM, once it has failed. */
   closeFailure: string | undefined;
   #queue: Promise<unknown> = Promise.resolve();
@@ -279,6 +283,8 @@ export class Sandbox {
 
   #boot() {
     return this.#vm ??= (async () => {
+      // Recorded once and mounted as recorded: what the path as written leads to can change while the sandbox is open.
+      const tree = this.tree = realOf(this.workspace.work);
       running.add(this);
       const { imagePath, disk } = await guestImage();
       const { createHttpHooks, ReadonlyProvider, RealFSProvider, ShadowProvider, VM } = await gondolin();
@@ -300,7 +306,7 @@ export class Sandbox {
         httpHooks: createHttpHooks(this.options.network ? {} : { allowedHosts: [] }).httpHooks,
         allowWebSockets: false,
         dns: { mode: "synthetic" },
-        vfs: { mounts: { ...extra, [GUEST_WORK]: new RealFSProvider(this.workspace.work), [`${GUEST_WORK}/.git`]: new ReadonlyProvider(new RealFSProvider(this.workspace.gitDir)), "/scratch": new RealFSProvider(this.workspace.scratch) } },
+        vfs: { mounts: { ...extra, [GUEST_WORK]: new RealFSProvider(tree), [`${GUEST_WORK}/.git`]: new ReadonlyProvider(new RealFSProvider(this.workspace.gitDir)), "/scratch": new RealFSProvider(this.workspace.scratch) } },
         env: ENV,
         sessionLabel: "pi-durable-shared sandbox",
       });
