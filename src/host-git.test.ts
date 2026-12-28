@@ -179,3 +179,18 @@ test("a git metadata folder that does not exist yet is refused inside a tree rea
     for (const gitDir of [join(work, "meta"), join(work, "deeper", "meta")]) assert.throws(() => workspaceGit({ ...f.ws, work, gitDir }, ["init"]), /outside it/, gitDir);
   } finally { await f.done(); }
 });
+
+test("a file of mode 000 does not end git add, and enters the change; a link's target keeps its mode", async () => {
+  const f = await fixture(async () => {});
+  const outside = join(f.root, "outside"), locked = join(f.ws.work, "lib", "locked.txt");
+  try {
+    await writeFile(outside, "x");
+    await chmod(outside, 0o000);
+    await symlink(outside, join(f.ws.work, "out"));
+    await writeFile(locked, "new\n");
+    await chmod(locked, 0o000);
+    await host(f.ws, ["add", "-A"]);
+    assert.match(await host(f.ws, ["diff", "--cached", "--name-only", "HEAD"]), /^lib\/locked\.txt$/m);
+    assert.equal((await stat(outside)).mode & 0o777, 0o000);
+  } finally { await chmod(outside, 0o644); await f.done(); }
+});
