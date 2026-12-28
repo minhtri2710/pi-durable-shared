@@ -27,8 +27,11 @@ async function fixture() {
   await writeFile(key, "PRIVATE");
   const server = createServer((socket) => { socket.on("error", () => {}); socket.end("hi"); }).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
+  // Not what keeps the run alive: a test whose second fixture fails never reaches the first one's done().
+  server.unref();
   const port = (server.address() as { port: number }).port;
-  const ws = await cloneWorkspace(repo, git("rev-parse", "HEAD"), join(root, "task"));
+  const ws = await cloneWorkspace(repo, git("rev-parse", "HEAD"), join(root, "task"))
+    .catch(async (error) => { server.close(); await rm(root, { recursive: true, force: true }); throw error; });
   const connect = (host: string) => `node -e 'require("net").connect(${port}, "${host}").on("data", () => process.exit(0)).on("error", () => process.exit(7)); setTimeout(() => process.exit(8), 3000)'`;
   return { root, repo, key, ws, connect, done: async () => { server.close(); await rm(root, { recursive: true, force: true }); } };
 }
