@@ -33,7 +33,7 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "test": "npm run lint:state && node --test src/*.test.ts",
+    "test": "npm run lint:state && node --test --test-timeout=120000 --test-force-exit src/*.test.ts",
     "typecheck": "tsc -p .",
     "lint:state": "sh ./bin/lint-state.sh",
     "prepublishOnly": "npm run build && npm test"
