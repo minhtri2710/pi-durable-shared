@@ -213,9 +213,9 @@ export type GuestProcess = { write: (text: string) => Promise<void>; lines: Asyn
 
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number; shell?: string; onData?: (data: Buffer) => void };
 
-export const STOP_MAX_ATTEMPTS = 50;
-export const STOP_RETRY_MS = 100;
-export const STOP_TIMEOUT_MS = 5_000;
+const STOP_MAX_ATTEMPTS = 50;
+const STOP_RETRY_MS = 100;
+const STOP_TIMEOUT_MS = 5_000;
 
 /**
  * Repeats `kill` until `isDone()` returns true, bounded by `maxAttempts` and `timeoutMs`

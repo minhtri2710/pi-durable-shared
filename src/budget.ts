@@ -3,9 +3,9 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens, estimateTextTokens, thinkingBudgetForLevel } from "./token-estimate.ts";
 
 /** Pi's input estimate is the last reported count plus 3.5 characters per token for what follows; this margin covers denser text. */
-export const INPUT_MARGIN = 1.25;
+const INPUT_MARGIN = 1.25;
 /** Below this many affordable output tokens a request is not worth sending. */
-export const MIN_OUTPUT_TOKENS = 256;
+const MIN_OUTPUT_TOKENS = 256;
 /** Under this output cap a reasoning request runs without thinking: providers need a thinking budget of at least 1024 tokens. */
 const MIN_THINKING_CAP = 2048;
 

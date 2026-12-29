@@ -110,7 +110,7 @@ function usableEntry(registry: Pick<ModelRegistry, "find" | "hasConfiguredAuth">
 /** A conversation that sent no request for this long no longer counts as load: a cancelled or crashed worker cannot hold it. */
 export const MODEL_LOAD_TTL_MS = 15 * 60_000;
 /** A pick counts as load until its conversation's first request takes over, or for this long. */
-export const MODEL_PICK_TTL_MS = 2 * 60_000;
+const MODEL_PICK_TTL_MS = 2 * 60_000;
 // Process-wide, so a /reload and every copy of this package count the same conversations: key -> model and expiry.
 const PICK = "pick:";
 const load = processState("pi-durable-shared.model-load", () => ({ seq: 0, busy: new Map<string, { model: string; until: number }>() }));
