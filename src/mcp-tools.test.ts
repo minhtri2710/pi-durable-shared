@@ -807,6 +807,14 @@ test("a server gets its own timeout to connect", async () => {
   } finally { await closeWorkerMcp(); }
 });
 
+test("a timeout longer than a timer can wait does not end at once", async () => {
+  write("mcp.json", { mcpServers: { patient: { command: process.execPath, args: [fixture], timeout: 3_600_000 } } });
+  try {
+    const { served, errors } = await workerMcpReady(AGENT_DIR);
+    assert.deepEqual([served.map((item) => item.name), errors], [["patient"], []]);
+  } finally { await closeWorkerMcp(); }
+});
+
 test("a user mcp.json that cannot be read is reported and leaves the servers in use, and a BOM does not make it so", async () => {
   const file = join(AGENT_DIR, "mcp.json"), good = JSON.stringify({ mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   writeFileSync(file, `\uFEFF${good}`);

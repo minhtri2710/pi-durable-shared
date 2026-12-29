@@ -35,6 +35,8 @@ import { checkMetadataDocumentCallback, usesOAuth, workerAuthProvider } from "./
 
 /** Pi's limit for a server that sets no `timeout`. */
 const DEFAULT_TIMEOUT_SECONDS = 60;
+/** The longest a timer waits, about 24 days; it fires at once when asked for more. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const STDERR_TAIL_CHARS = 2_000;
 // Pi's core/mcp-servers.js is not exported by pi-coding-agent, so its checks beyond pi-mcp's are mirrored here.
 const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
@@ -329,7 +331,7 @@ async function connectOnce(server: ReturnType<typeof selectedServers>[number], s
   signal.throwIfAborted();
   const { config } = server;
   const { transport, authProvider } = buildTransport(server);
-  const timeoutMs = (config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
+  const timeoutMs = Math.min((config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000, MAX_TIMEOUT_MS);
   const client = new McpClient({
     name: "pi-workers",
     version: "1.0.0",
