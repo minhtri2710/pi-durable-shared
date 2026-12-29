@@ -32,7 +32,7 @@
     }
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json --removeComments --declaration false && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "test": "npm run lint:state && node --test --test-timeout=120000 --test-force-exit src/*.test.ts",
     "typecheck": "tsc -p .",
     "lint:state": "sh ./bin/lint-state.sh",
