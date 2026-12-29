@@ -31,6 +31,22 @@ test("readDurableStore rebuilds live documents from their last base and deltas, 
   assert.deepEqual(readDurableStore(empty, (store) => [store.documents("k"), store.entries()]), [[], undefined]);
 });
 
+test("an array op out of the array's range is skipped, and the rest of the document is kept", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "durable-store-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "store.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(`
+    CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, retired_at INTEGER);
+    CREATE TABLE document_revisions (document_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL);
+    INSERT INTO documents VALUES (1, 'k', NULL);
+    INSERT INTO document_revisions VALUES (1, 1, 'base', 1, '{"list":[1,2]}'),
+      (1, 2, 'delta', 1, '[["s",["list",100000],9],["s",["list","length"],-1],["m",["list"],[0,7]],["s",["list",2],3],["m",["list"],[2,1,0]]]');
+  `);
+  db.close();
+  assert.deepEqual(readDurableStore(file, (store) => store.documents("k")), [{ list: [3, 2, 1] }]);
+});
+
 test("readDurableStore throws a clear error when the store is used after it returns", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "durable-store-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -35,7 +35,7 @@ function applyDelta(root: unknown, ops: unknown): unknown {
       if (!Array.isArray(target)) continue;
       if (verb === "p" && Number.isInteger(op[2]) && Number.isInteger(op[3]) && Array.isArray(op[4])) {
         target.splice(op[2], op[3], ...op[4]);
-      } else if (verb === "m" && Array.isArray(op[2]) && op[2].length === target.length) {
+      } else if (verb === "m" && Array.isArray(op[2]) && op[2].length === target.length && op[2].every((from) => Number.isInteger(from) && from in target)) {
         const copy = [...target];
         for (let i = 0; i < op[2].length; i++) target[i] = copy[op[2][i]];
       }
@@ -50,7 +50,8 @@ function applyDelta(root: unknown, ops: unknown): unknown {
     if (!isContainer(parent)) continue;
     const key = path[path.length - 1]!;
     if (verb === "s") {
-      defineProp(parent, key, op[2]);
+      // In an array only an element or the next one: a far index would make a list of billions of holes.
+      if (!Array.isArray(parent) || (typeof key === "number" && key <= parent.length)) defineProp(parent, key, op[2]);
     } else if (verb === "d") {
       if (Array.isArray(parent) && typeof key === "number") parent.splice(key, 1);
       else if (!Array.isArray(parent) && typeof key === "string") Reflect.deleteProperty(parent, key);
