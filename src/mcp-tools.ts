@@ -83,7 +83,7 @@ export function toolExposure(config: { exposure?: unknown; toolExposure?: Record
 export type McpErrorClass = "TRANSIENT" | "NEEDS_HUMAN" | "BAD_ARGUMENTS";
 const LABELLED = /^\[(?:TRANSIENT|NEEDS_HUMAN|BAD_ARGUMENTS)\] /;
 const JSON_RPC_INVALID_PARAMS = -32602;
-const STATUS_IN_TEXT = /\b(?:HTTP|status(?: code)?)\s*:?\s*([1-5]\d\d)\b|failed with status\s+([1-5]\d\d)\b/i;
+const STATUS_IN_TEXT = /\b(?:HTTP|status(?: code)?)\s*(?::\s*)?([1-5]\d\d)\b|failed with status\s+([1-5]\d\d)\b/i;
 const AUTH_TEXT = /\b(?:unauthori[sz]ed|forbidden|unauthenticated|authentication (?:required|failed)|needs? sign-?in|sign-?in required|oauth|invalid[_ ]token|access denied|permission denied)\b/i;
 const ARGUMENT_TEXT = /\b(?:bad request|invalid (?:params|parameters|arguments?|input|schema|request)|validation (?:error|failed)|missing required|required propert(?:y|ies)|unexpected (?:property|argument))\b|-32602/i;
 const TRANSIENT_TEXT = /\b(?:timed? ?out|timeout|rate[- ]?limit(?:ed)?|too many requests|service unavailable|bad gateway|gateway time-?out|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|EPIPE|ENOTFOUND|socket hang up|network (?:error|unreachable)|fetch failed|connection (?:closed|reset|refused|lost)|temporarily unavailable)\b/i;

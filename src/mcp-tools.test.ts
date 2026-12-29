@@ -604,6 +604,14 @@ test("classifyMcpError labels transient, needs-human and bad-argument failures a
   assert.equal(labelMcpError("not found"), "not found");
 });
 
+test("a server's error text is classified in time that grows with its length, not its square", async () => {
+  const { classifyMcpError } = await import("./mcp-tools.ts");
+  const started = performance.now();
+  assert.equal(classifyMcpError(`status${" ".repeat(100_000)}`), undefined);
+  // About a millisecond; the square took tens of seconds.
+  assert.ok(performance.now() - started < 5_000);
+});
+
 test("a call that fails is labelled with how to recover, keeping the server's own message", async () => {
   write("mcp.json", { mcpServers: { fixture: { command: process.execPath, args: [fixture] } } });
   try {
