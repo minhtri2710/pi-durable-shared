@@ -47,8 +47,8 @@ test("textOf joins the text parts of a string or a part list and ignores the res
 });
 
 test("decodeCodemodeCalls lists a codemode result's calls and nothing for another message", () => {
-  const result = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "bash", status: "ok", args: { command: "ls" } }, {}] } };
-  assert.deepEqual(decodeCodemodeCalls(result), [{ name: "bash", status: "ok", args: { command: "ls" } }, { name: "tool", status: "done" }]);
+  const result = { role: "toolResult", toolName: "codemode", details: { calls: [{ name: "bash", status: "ok", args: { command: "ls" } }, {}, null] } };
+  assert.deepEqual(decodeCodemodeCalls(result), [{ name: "bash", status: "ok", args: { command: "ls" } }, { name: "tool", status: "done" }, { name: "tool", status: "done" }]);
   assert.deepEqual(decodeCodemodeCalls({ role: "toolResult", toolName: "bash", details: { calls: [{ name: "x" }] } }), []);
   assert.deepEqual(decodeCodemodeCalls({ role: "assistant" }), []);
 });

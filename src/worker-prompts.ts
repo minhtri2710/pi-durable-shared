@@ -47,8 +47,8 @@ export type CodemodeCall = { name: string; status: string; args?: unknown };
 /** The calls a `codemode` tool result lists in its details; empty for any other message. */
 export function decodeCodemodeCalls(message: { role?: string; toolName?: string; details?: unknown }): CodemodeCall[] {
   if (message.role !== "toolResult" || message.toolName !== "codemode") return [];
-  const rows = (message.details as { calls?: { name?: unknown; status?: unknown; args?: unknown }[] } | undefined)?.calls;
-  return Array.isArray(rows) ? rows.map((row) => ({ name: String(row.name ?? "tool"), status: String(row.status ?? "done"), ...(row.args !== undefined ? { args: row.args } : {}) })) : [];
+  const rows = (message.details as { calls?: ({ name?: unknown; status?: unknown; args?: unknown } | null)[] } | undefined)?.calls;
+  return Array.isArray(rows) ? rows.map((row) => ({ name: String(row?.name ?? "tool"), status: String(row?.status ?? "done"), ...(row?.args !== undefined ? { args: row.args } : {}) })) : [];
 }
 
 const SYSTEM_SUMMARY_MAX = 400;
