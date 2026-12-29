@@ -401,6 +401,13 @@ test("formatLevelsPrompt names each level's nearest preset and says others are b
 });
 
 test("resetTime reads every reset form providers send", () => {
+test("resetTime reads an error in time that grows with its length, not its square", () => {
+  const started = performance.now();
+  assert.equal(resetTime(`try again in${" ".repeat(100_000)}`), undefined);
+  // About a millisecond; the square took tens of seconds.
+  assert.ok(performance.now() - started < 5_000);
+});
+
   const now = Date.parse("2026-12-22T06:36:33Z"), seconds = (n: number) => now + n * 1000;
   for (const [failure, expected] of [
     ['429: {"code":"model_cooldown","message":"All credentials for model gpt-6.3-astra are cooling down","reset_seconds":3679,"reset_time":"1h1m19s"}', seconds(3679)],

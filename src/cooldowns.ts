@@ -22,7 +22,7 @@ const RESETS: readonly [RegExp, (match: RegExpExecArray, now: number) => number]
   // "(reset after 30h39m27s)", "Resets in 5h 18m".
   [/\bresets?\s+(?:after|in)\s+((?:\d+(?:\.\d+)?\s*[dhms](?![a-z])\s*)+)/i, (match, now) =>
     [...match[1].matchAll(/([\d.]+)\s*([dhms])/gi)].reduce((sum, [, count, unit]) => sum + Number(count) * UNIT_MS[unit.toLowerCase() as keyof typeof UNIT_MS], now)],
-  [/try again in\s+~?\s*(\d+)\s*min/i, (match, now) => now + Number(match[1]) * 60_000],
+  [/try again in\s+(?:~\s*)?(\d+)\s*min/i, (match, now) => now + Number(match[1]) * 60_000],
   // Z.ai names a date without a zone. It is China time (UTC+8): its 5-hour limit errors logged at 06:36Z and 11:07Z
   // both reset at "19:12:44", which is within five hours of both only there.
   [/\breset at\s+(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d)?)\s*(Z|[+-]\d\d:?\d\d)?/i, (match) => Date.parse(`${match[1]}T${match[2]}${match[3] ?? "+08:00"}`)],
