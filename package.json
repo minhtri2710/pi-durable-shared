@@ -26,6 +26,7 @@
     "bin"
   ],
   "exports": {
+    "./internal/*": null,
     "./*": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"

@@ -4,7 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { VM, VMOptions } from "@earendil-works/gondolin";
-import { type Exec, git, tail } from "./command.ts";
+import { type Exec, git } from "./command.ts";
+import { tail } from "./internal/tail.ts";
 import { processState } from "./process-state.ts";
 
 /** Loaded on first boot: Gondolin takes about 65 ms to load, and extensions import this module at startup for its helpers. */

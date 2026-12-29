@@ -1,11 +1,9 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
+import { tail } from "./internal/tail.ts";
 
 export type Exec = { code: number; output: string; stderr?: string; timedOut: boolean };
-const TAIL = 4000;
-/** The last TAIL characters of `text`, from between two characters, not inside one written as two code units. */
-export const tail = (text: string) => text.length > TAIL ? text.slice(-TAIL).replace(/^[\uDC00-\uDFFF]/, "") : text;
 /** How long after a kill the output may stay open: a process that left the group still holds it, and would hold the caller. */
 const KILL_GRACE_MS = 1_000;
 
