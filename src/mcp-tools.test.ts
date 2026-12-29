@@ -699,28 +699,42 @@ async function scriptWorker(name: string, code: string) {
   return { ctx, connecting, run };
 }
 
+/** A server that answers no connect until a script calls `open_gate`, so a call the script made before it was waiting. */
+async function gated(env: Record<string, string> = {}) {
+  const { registerWorkerExtension } = await import("./worker-extensions.ts");
+  const { defineExtension, defineTool } = await import("@earendil-works/pi-durable");
+  const { Type } = await import("typebox");
+  const gate = join(AGENT_DIR, "gate");
+  rmSync(gate, { force: true });
+  const unregister = registerWorkerExtension(defineExtension({
+    name: "workers.ext.gate",
+    tools: [defineTool({ name: "open_gate", description: "Opens the gate", replay: "safe", parameters: Type.Object({}), execute: async () => { writeFileSync(gate, ""); return { output: [] }; } })],
+  }));
+  return { server: { command: process.execPath, args: [fixture], env: { FIXTURE_GATE: gate, ...env } }, unregister };
+}
+
 test("a code mode worker is created while a server connects, and its script's call to that server waits and then gets the result", async () => {
   const { closeDurableRuntime } = await import("./durable-runtime.ts");
-  write("mcp.json", { mcpServers: { slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "1500" } } } });
-  const started = Date.now();
-  const worker = await scriptWorker("pi-mcp-pending-test", 'return await tools.mcp__slow__echo({ text: "late" })');
+  const { server, unregister } = await gated();
+  write("mcp.json", { mcpServers: { slow: server } });
+  const worker = await scriptWorker("pi-mcp-pending-test", 'const late = tools.mcp__slow__echo({ text: "late" }); await tools.open_gate({}); return await late');
   try {
     assert.deepEqual(worker.connecting, ["slow"], "created without waiting for the server");
-    assert.ok(Date.now() - started < 1500);
     const entries = await worker.run();
     assert.match(entries, /echo: late/, "the parked call ran once the server connected");
-  } finally { await closeDurableRuntime(worker.ctx, "pi-mcp-pending-test"); await closeWorkerMcp(); await closeWorkerCodemode(); }
+  } finally { unregister(); await closeDurableRuntime(worker.ctx, "pi-mcp-pending-test"); await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
 
 test("a script's call to a server that fails while it waits ends with the server's failure", async () => {
   const { closeDurableRuntime } = await import("./durable-runtime.ts");
-  write("mcp.json", { mcpServers: { bad: { command: process.execPath, args: [fixture], env: { FIXTURE_FAIL_MS: "500" } } } });
-  const worker = await scriptWorker("pi-mcp-failed-test", 'try { await tools.mcp__bad__echo({ text: "x" }); return "reached"; } catch (error) { return "caught: " + error.message; }');
+  const { server, unregister } = await gated({ FIXTURE_FAIL: "1" });
+  write("mcp.json", { mcpServers: { bad: server } });
+  const worker = await scriptWorker("pi-mcp-failed-test", 'const call = tools.mcp__bad__echo({ text: "x" }).then(() => "reached", (error) => "caught: " + error.message); await tools.open_gate({}); return await call');
   try {
     assert.deepEqual(worker.connecting, ["bad"]);
     const entries = await worker.run();
     assert.match(entries, /"text":"caught: Tool mcp__bad__echo is not available[^"]*MCP server bad failed to connect: /, "the call fails, with the reason, not only that the tool is missing");
-  } finally { await closeDurableRuntime(worker.ctx, "pi-mcp-failed-test"); await closeWorkerMcp(); await closeWorkerCodemode(); }
+  } finally { unregister(); await closeDurableRuntime(worker.ctx, "pi-mcp-failed-test"); await closeWorkerMcp(); await closeWorkerCodemode(); }
 });
 
 test("workerMcp reconciles automatically when mcp.json is edited on disk without invalidateWorkerMcp, keeping unchanged connections", async () => {

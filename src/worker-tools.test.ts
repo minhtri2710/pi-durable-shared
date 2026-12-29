@@ -6,7 +6,7 @@ import test from "node:test";
 
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "worker-tools-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
-const { closeWorkerMcp } = await import("./mcp-tools.ts");
+const { closeWorkerMcp, workerMcp } = await import("./mcp-tools.ts");
 const { offeredWorkerTool, selectWorkerTools } = await import("./worker-tools.ts");
 const { registerWorkerExtension } = await import("./worker-extensions.ts");
 const fixture = join(import.meta.dirname, "mcp-fixture-server.mjs");
@@ -67,11 +67,12 @@ test("a tool name that falls under another server's namespace is hashed, whichev
 });
 
 test("built-in names are selected without waiting for a server still connecting", async () => {
-  configure({ slow: { command: process.execPath, args: [fixture], env: { FIXTURE_DELAY_MS: "1500" } } });
+  const gate = join(AGENT_DIR, "gate");
+  configure({ slow: { command: process.execPath, args: [fixture], env: { FIXTURE_GATE: gate } } });
   try {
-    const started = Date.now();
     assert.deepEqual((await selectWorkerTools(["read"], AGENT_DIR)).map((tool) => tool.name), ["read"]);
-    assert.ok(Date.now() - started < 1500);
+    assert.deepEqual((await workerMcp(AGENT_DIR)).connecting, ["slow"]);
+    writeFileSync(gate, "");
     assert.deepEqual((await selectWorkerTools(["mcp__slow__echo"], AGENT_DIR)).map((tool) => tool.name), ["mcp__slow__echo"], "an MCP name waits for its server");
   } finally { await closeWorkerMcp(); }
 });
