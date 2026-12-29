@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getSelectListTheme, initTheme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { ModelPicker } from "./model-picker.ts";
 
 const ENTER = "\r", ESC = "\u001b", DOWN = "\u001b[B";
@@ -23,6 +23,12 @@ test("typing filters the list and Enter picks the highlighted model", () => {
   assert.doesNotMatch(screen, /claude-opus|gemini-pro/);
   type(ENTER);
   assert.deepEqual(picked, ["openai/gpt-5"]);
+});
+
+test("no line is wider than a narrow terminal, also when nothing matches", () => {
+  const { picker, type } = open();
+  type(..."zzz");
+  for (const line of picker.render(12)) assert.ok(visibleWidth(line) <= 12, line);
 });
 
 test("without a current model the cursor starts on the first one, and list keys move it", () => {

@@ -1,4 +1,4 @@
-import { fuzzyFilter, getKeybindings, Input, SelectList, type Component, type Focusable, type KeybindingsManager, type SelectListTheme } from "@earendil-works/pi-tui";
+import { fuzzyFilter, getKeybindings, Input, SelectList, type Component, type Focusable, type KeybindingsManager, type SelectListTheme, truncateToWidth } from "@earendil-works/pi-tui";
 
 const LIST_KEYS = ["tui.select.up", "tui.select.down", "tui.select.confirm", "tui.select.cancel", "tui.select.pageUp", "tui.select.pageDown"] as const;
 
@@ -35,6 +35,7 @@ export class ModelPicker implements Component, Focusable {
     this.search.handleInput(data);
     if (this.search.getValue() !== before) this.filter();
   }
-  render(width: number) { return [...this.search.render(width), "", ...this.list.render(width)]; }
+  // SelectList does not cut its "no match" line, and Pi ends on a line wider than the terminal.
+  render(width: number) { return [...this.search.render(width), "", ...this.list.render(width).map((line) => truncateToWidth(line, width))]; }
   invalidate() { this.list.invalidate(); }
 }
