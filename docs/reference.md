@@ -27,7 +27,7 @@ The types that ship with the package give every argument and result.
 - **MCP server**: a program that offers extra tools to an agent.
 - **Code mode**: a Pi tool that lets a model call other tools from a script.
 
-This package never loads Pi itself. Where it needs something from Pi, such as a theme or a tool builder, your extension passes it in.
+Where this package needs something from Pi, such as a theme or a tool builder, your extension passes it in. Only `cooldowns`, and the modules that use it (`levels`, `durable-runtime`, `worker-host`, `worker-prompts` and `worker-tools`), load Pi, to find its agent folder.
 
 ## Optional packages
 
