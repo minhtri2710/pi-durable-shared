@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { VM, VMOptions } from "@earendil-works/gondolin";
-import { type Exec, git } from "./command.ts";
+import { type Exec, git, tail } from "./command.ts";
 import { processState } from "./process-state.ts";
 
 /** Loaded on first boot: Gondolin takes about 65 ms to load, and extensions import this module at startup for its helpers. */
@@ -13,7 +13,6 @@ const gondolin = () => import("@earendil-works/gondolin");
 const IMAGE = "alpine-base:latest";
 /** The Alpine packages added to the guest image; the cached disk is named after them, so changing the list builds a new one. */
 const PACKAGES = ["git", "ripgrep", "fd"];
-const TAIL = 4000;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const WRITE_BYTES = 256 * 1024;
 /** Files of a mounted directory that may hold credentials: the guest does not see them. In any case, as a Mac's disk opens `.ENV` for `.env`. */
@@ -352,7 +351,7 @@ export class Sandbox {
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       // Read on after the run was given up, so what still writes is not held, but no longer reported.
-      const pump = (async () => { for await (const chunk of proc.output()) { if (done) continue; onData?.(chunk.data); output = (output + chunk.text).slice(-TAIL); } })();
+      const pump = (async () => { for await (const chunk of proc.output()) { if (done) continue; onData?.(chunk.data); output = tail(output + chunk.text); } })();
       const finished = Promise.all([proc, pump]).then(([result]) => result.exitCode);
       // A process that left the group holds the output open, and with it every command queued behind this one.
       const code = await Promise.race([finished, stopped.then(() => 128 + 9)]);
@@ -372,7 +371,7 @@ export class Sandbox {
     const proc = (await this.#boot()).exec(argv, { cwd: GUEST_WORK, env, stdin: true, stdout: "pipe", stderr: "pipe" });
     const decoder = new StringDecoder("utf8");
     let stderr = "", over = false, writes: Promise<unknown> = Promise.resolve();
-    proc.stderr!.on("data", (chunk: Buffer) => { stderr = (stderr + decoder.write(chunk)).slice(-TAIL); });
+    proc.stderr!.on("data", (chunk: Buffer) => { stderr = tail(stderr + decoder.write(chunk)); });
     const ended = proc.result.finally(() => { over = true; }).then((result) => ({ code: result.exitCode, stderr }));
     ended.catch(() => undefined);
     // One write at a time: a long text goes in pieces, which another's must not come between.

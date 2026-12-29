@@ -248,6 +248,7 @@ test("formatModelFallback names the worker, both models, a clipped reason and th
     "[model fallback] main session: p/opus failed (temporary error); no other model of its levels is left (tried p/astra, p/opus).");
   const long = formatModelFallback({ sessionId: "s", worker: "w", from: "p/a", to: "p/b", reason: "x".repeat(500) });
   assert.match(long, /\(x{199}…\)/, "the reason is clipped to one short line");
+  assert.doesNotMatch(formatModelFallback({ sessionId: "s", worker: "w", from: "p/a", to: "p/b", reason: "\u{1F600}".repeat(200) }), /\p{Surrogate}/u, "and not inside a character");
 });
 
 test("fallbackModel prefers the least busy model of the failed model's levels", () => {
@@ -400,7 +401,6 @@ test("formatLevelsPrompt names each level's nearest preset and says others are b
   try { assert.equal(formatLevelsPrompt(levels), text); } finally { clearModelCooldowns(); }
 });
 
-test("resetTime reads every reset form providers send", () => {
 test("resetTime reads an error in time that grows with its length, not its square", () => {
   const started = performance.now();
   assert.equal(resetTime(`try again in${" ".repeat(100_000)}`), undefined);
@@ -408,6 +408,7 @@ test("resetTime reads an error in time that grows with its length, not its squar
   assert.ok(performance.now() - started < 5_000);
 });
 
+test("resetTime reads every reset form providers send", () => {
   const now = Date.parse("2026-12-22T06:36:33Z"), seconds = (n: number) => now + n * 1000;
   for (const [failure, expected] of [
     ['429: {"code":"model_cooldown","message":"All credentials for model gpt-6.3-astra are cooling down","reset_seconds":3679,"reset_time":"1h1m19s"}', seconds(3679)],

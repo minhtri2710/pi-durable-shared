@@ -83,6 +83,14 @@ test("entryText caps a system summary at 400 characters", () => {
   assert.equal(entryText(many as never).length, 400);
 });
 
+test("entryText cuts between characters, not inside one", () => {
+  const faces = "\u{1F600}".repeat(300);
+  for (const pad of ["", "x"]) {
+    const model = [{ role: "system", content: pad + faces }, { role: "assistant", content: [{ type: "toolCall", id: "1", name: "bash", arguments: { command: pad + faces } }] }];
+    assert.doesNotMatch(entryText({ model } as never), /\p{Surrogate}/u);
+  }
+});
+
 test("entryText in full shows a system entry's section text and tool descriptions, and uncut tool call arguments", () => {
   const text = entryText(baseline as never, { full: true });
   assert.ok(text.startsWith("[system] sections: instructions, swarm_codemode; tools: +read, +codemode\n\n"));

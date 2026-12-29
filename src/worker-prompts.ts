@@ -61,7 +61,7 @@ function systemSummary(message: SystemMessage): string {
     ...message.toolsAdded?.length || message.toolsRemoved?.length ? [`tools: ${[...(message.toolsAdded ?? []).map((tool) => `+${tool.name}`), ...(message.toolsRemoved ?? []).map((tool) => `-${tool.name}`)].join(", ")}`] : [],
   ].filter(Boolean);
   const line = ["[system]", parts.join("; ")].filter(Boolean).join(" ");
-  return line.length > SYSTEM_SUMMARY_MAX ? `${line.slice(0, SYSTEM_SUMMARY_MAX - 1)}…` : line;
+  return line.length > SYSTEM_SUMMARY_MAX ? `${line.slice(0, SYSTEM_SUMMARY_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : line;
 }
 
 /**
@@ -79,7 +79,7 @@ function systemFull(message: SystemMessage): string {
  * arguments uncut.
  */
 export function entryText(entry: Pick<EntryRecord, "model" | "data">, options: { full?: boolean } = {}): string {
-  const cut = (text: string) => options.full ? text : text.slice(0, 200);
+  const cut = (text: string) => options.full ? text : text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "");
   const messages = (entry.model ?? []).flatMap((message) => {
     if (message.role === "system") return [options.full ? systemFull(message) : systemSummary(message)];
     const calls = decodeCodemodeCalls(message as never);

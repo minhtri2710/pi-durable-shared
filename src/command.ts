@@ -4,6 +4,8 @@ import { StringDecoder } from "node:string_decoder";
 
 export type Exec = { code: number; output: string; stderr?: string; timedOut: boolean };
 const TAIL = 4000;
+/** The last TAIL characters of `text`, from between two characters, not inside one written as two code units. */
+export const tail = (text: string) => text.length > TAIL ? text.slice(-TAIL).replace(/^[\uDC00-\uDFFF]/, "") : text;
 /** How long after a kill the output may stay open: a process that left the group still holds it, and would hold the caller. */
 const KILL_GRACE_MS = 1_000;
 
@@ -20,8 +22,8 @@ export function run(command: string, args: string[], options: { cwd: string; sig
     let output = "", stderr = "", timedOut = false;
     const outDecoder = new StringDecoder("utf8");
     const errDecoder = new StringDecoder("utf8");
-    const appendTail = (text: string) => { if (text) output = (output + text).slice(-TAIL); };
-    const appendErr = (text: string) => { if (text) stderr = (stderr + text).slice(-TAIL); };
+    const appendTail = (text: string) => { if (text) output = tail(output + text); };
+    const appendErr = (text: string) => { if (text) stderr = tail(stderr + text); };
     const max = options.maxBytes;
     const appendHead = (text: string) => { if (text && output.length <= max!) output += text; };
     if (max === undefined) {

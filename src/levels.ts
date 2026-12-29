@@ -246,7 +246,7 @@ export function reportModelFallback(event: ModelFallback): void {
   }
 }
 
-const clipLine = (text: string, max: number) => { const line = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
+const clipLine = (text: string, max: number) => { const line = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim(); return line.length > max ? `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : line; };
 /** `ms` rounded up to whole minutes, as "30m", "5h 18m" or "3d 18h 42m". */
 const duration = (ms: number) => {
   const minutes = Math.ceil(ms / 60_000);
