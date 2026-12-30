@@ -176,8 +176,8 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 **`mcp-tools`** connects workers to the servers in the agent folder's `mcp.json` and, in a project the user trusts, the project's `.pi/mcp.json`, separately from Pi's own connections.
 
 - `"workers": false` keeps a server away from workers; `"enabled": false` turns it off everywhere. A project entry replaces the user's server of the same name; one without `command` or `url` only changes its `enabled`, `exposure` or `toolExposure`. An invalid project entry is reported and changes nothing. `holdWorkers` says which project is in use.
-- A tool its server marks `readOnlyHint` says it runs without approval only for a server of the user's own `mcp.json`. For a server the project's file defines or replaces, every call needs a person.
-- [pi-guards](https://github.com/minhtri2710/pi-guards) reads the servers as `WorkerMcpState` in `guards-host`: each with its project, its tools, those marked read-only and a fingerprint of its definition. The fingerprint is a hash, so it shows no secret, and it changes with the definition.
+- A tool's description says it runs without approval when a server of the user's own `mcp.json` marks it `readOnlyHint`, and that every call needs a person's approval otherwise. The description is only text: this package gates no call. With [pi-guards](https://github.com/minhtri2710/pi-guards), a call runs without a question unless an `mcp__` rule denies it or asks about it.
+- `WorkerMcpState` in `guards-host` is the shape of the servers in the shared state: each with its project, its tools, those marked read-only and a fingerprint of its definition. The fingerprint is a hash, so it shows no secret, and it changes with the definition.
 - `workerMcp(agentDir)` returns the servers as they are now. `workerMcpReady(agentDir)` waits until each has connected or failed, and throws when they are closed meanwhile.
 - An `mcp.json` in the agent folder that cannot be read, such as one half saved, is reported in `errors` and leaves the servers in use connected.
 - One failing server does not stop the others. Its reason is in `errors`, and failed servers are tried again by a call at least 30 seconds after the latest failure.
@@ -185,7 +185,7 @@ These modules build on `pi-durable`, Pi's library for conversations that are sav
 - A server that needs a sign-in uses the one made with `pi mcp login <name>`. Workers never open a browser.
 - `$NAME` and `${NAME}` in `env` and `headers` are read from the environment. A missing one fails the server.
 
-9.x and 10.x copies of this package in one process are not supported: with a pi-guards from before 10.0.0, the 9.x rule that a server's own read-only mark is enough still applies there. Update all packages together and restart Pi.
+Copies of this package in one process share one set of connections. Different major versions in one process are not supported: update all packages together and restart Pi.
 
 A failed call starts with a label when the cause is known:
 

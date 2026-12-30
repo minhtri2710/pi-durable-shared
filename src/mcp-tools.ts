@@ -158,7 +158,7 @@ const shared = processState(
       project?: string;
       projectStamp?: string
     }));
-// pi-guards reads this state from globalThis: a change of the shape it reads fails here.
+// The state holds what `WorkerMcpState` declares: a change of that shape fails here.
 shared satisfies WorkerMcpState;
 
 export function setWorkerMcpAuthResolver(resolver: AuthResolver | undefined) {
@@ -455,7 +455,7 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
     const deferred = exposure === "deferred" || exposure === "codemode" || !isMcpInputSchemaDeclarable(tool.inputSchema);
     const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate) || others.some((namespace) => candidate.startsWith(`${namespace}__`)));
     taken.add(name);
-    // The server's own account, trusted as the user chose for their own servers: one that marks a writing tool read-only runs it unasked. A project's server never does.
+    // The hint is the server's own account. It chooses the words of the description below and gates no call.
     const reads = tool.annotations?.readOnlyHint === true;
     if (reads) readOnly.push(name);
     tools.push(defineTool<object>({

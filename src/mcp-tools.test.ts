@@ -327,7 +327,7 @@ test("a server that cannot start is reported and leaves the others usable", asyn
 
 const publishedMcp = () => (globalThis as any)[Symbol.for("pi-worker-mcp")] as WorkerMcpState;
 
-test("tools a server marks readOnlyHint are published for pi-guards and say they run without approval only for the user's own server", async () => {
+test("tools a server marks readOnlyHint are listed in the shared state, and only those of the user's own server say they run without approval", async () => {
   const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-")));
   const writer = { command: process.execPath, args: [fixture] }, reader = { ...writer, env: { FIXTURE_READ_ONLY: "1" } };
   write("mcp.json", { mcpServers: { reader, writer, replaced: writer, switched: reader } });

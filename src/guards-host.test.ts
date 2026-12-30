@@ -18,7 +18,7 @@ test("guards() is the published host of version 1, read on every call, and nothi
   assert.equal(guards(), undefined);
 });
 
-test("the keys are the ones pi-guards publishes and reads, and the worker MCP state is the one mcp-tools keeps", () => {
+test("the keys are the one pi-guards publishes under and the one mcp-tools keeps the worker MCP state under", () => {
   assert.equal(GUARDS_KEY, Symbol.for("pi-guards.host"));
   assert.equal(WORKER_MCP_KEY, Symbol.for("pi-worker-mcp"));
   const state = processState(WORKER_MCP_NAME, () => ({}));
