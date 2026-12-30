@@ -455,12 +455,12 @@ function serve(server: Server, client: McpClient, authProvider: McpAuthProvider 
     const deferred = exposure === "deferred" || exposure === "codemode" || !isMcpInputSchemaDeclarable(tool.inputSchema);
     const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate) || others.some((namespace) => candidate.startsWith(`${namespace}__`)));
     taken.add(name);
-    // The hint is the server's own account. It chooses the words of the description below and gates no call.
+    // The hint is the server's own account. It adds to the description below and gates no call.
     const reads = tool.annotations?.readOnlyHint === true;
     if (reads) readOnly.push(name);
     tools.push(defineTool<object>({
       name,
-      description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}; ${reads && server.project === undefined ? "read-only by the server's account, so it runs without approval" : "every call needs a person's approval"})`,
+      description: `${tool.description ?? tool.title ?? tool.name} (MCP server ${server.name}${reads ? "; read-only by the server's account" : ""})`,
       parameters: normalizeMcpInputSchema(tool.inputSchema),
       structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
       ...(deferred ? { deferred: true as const } : {}),

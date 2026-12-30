@@ -20,7 +20,7 @@ test("workers get every enabled server of mcp.json, and a call reaches the serve
     assert.deepEqual(errors, ["loose: workers must be true or false"], "switched-off entries are not validated, so only the non-boolean workers is reported");
     assert.deepEqual(extensions.map((extension) => [extension.name, extension.namespace?.name]), [["workers.mcp.fixture", "mcp__fixture"]], "one namespace per server, named as its tools start");
     const tool = tools[0] as any;
-    assert.match(tool.description, /every call needs a person's approval/);
+    assert.match(tool.description, /\(MCP server fixture\)$/);
     const result = await tool.execute({ text: "hi" }, {}, {});
     assert.deepEqual(result.output, [{ type: "text", text: "echo: hi" }]);
   } finally { await closeWorkerMcp(); }
@@ -327,7 +327,7 @@ test("a server that cannot start is reported and leaves the others usable", asyn
 
 const publishedMcp = () => (globalThis as any)[Symbol.for("pi-worker-mcp")] as WorkerMcpState;
 
-test("tools a server marks readOnlyHint are listed in the shared state, and only those of the user's own server say they run without approval", async () => {
+test("tools a server marks readOnlyHint are listed in the shared state, and their descriptions say read-only by the server's account", async () => {
   const project = realpathSync(mkdtempSync(join(tmpdir(), "worker-mcp-project-")));
   const writer = { command: process.execPath, args: [fixture] }, reader = { ...writer, env: { FIXTURE_READ_ONLY: "1" } };
   write("mcp.json", { mcpServers: { reader, writer, replaced: writer, switched: reader } });
@@ -343,8 +343,13 @@ test("tools a server marks readOnlyHint are listed in the shared state, and only
       ["switched", undefined, ["mcp__switched__echo"], ["mcp__switched__echo"]],
       ["writer", undefined, [], ["mcp__writer__echo"]],
     ]);
-    assert.deepEqual(tools.filter((tool) => /runs without approval/.test(tool.description)).map((tool) => tool.name), ["mcp__reader__echo", "mcp__switched__echo"]);
-    assert.deepEqual(tools.filter((tool) => /every call needs a person's approval/.test(tool.description)).map((tool) => tool.name), ["mcp__own__echo", "mcp__replaced__echo", "mcp__writer__echo"]);
+    assert.deepEqual(tools.map((tool) => [tool.name, /\(MCP server [^()]*\)$/.exec(tool.description)?.[0]]).sort(), [
+      ["mcp__own__echo", "(MCP server own; read-only by the server's account)"],
+      ["mcp__reader__echo", "(MCP server reader; read-only by the server's account)"],
+      ["mcp__replaced__echo", "(MCP server replaced; read-only by the server's account)"],
+      ["mcp__switched__echo", "(MCP server switched; read-only by the server's account)"],
+      ["mcp__writer__echo", "(MCP server writer)"],
+    ]);
   } finally { await releaseWorkerMcp("read-only"); rmSync(project, { recursive: true, force: true }); }
   assert.equal(publishedMcp().entries, undefined, "closed connections publish nothing");
 });
